@@ -1,0 +1,6 @@
+{
+  "name": "CyberShield",
+  "description": "Cyber scam detection and adaptive awareness system featuring AI-powered threat analysis, interactive simulation games, and personalized adaptive quizzes.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
