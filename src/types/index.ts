@@ -46,6 +46,46 @@ export interface LocalizedScanLabels {
   evidenceNote?: string;
 }
 
+export interface ScoreIndicatorContribution {
+  id: string;
+  label: string;
+  impact: number;
+  impactType: 'increase' | 'floor' | 'ai_blend' | 'dampener' | 'baseline';
+  detail: string;
+  matchedEvidence?: string;
+}
+
+export interface AbsentIndicatorCheck {
+  id: string;
+  label: string;
+}
+
+export interface ScoreBreakdown {
+  finalScore: number;
+  maxPossibleScore: number;
+  ruleScore: number;
+  aiScore?: number | null;
+  ruleWeightPercent?: number;
+  aiWeightPercent?: number;
+  isMultiVectorCritical: boolean;
+  reachedMaxScore: boolean;
+  summary: string;
+  calculationNote: string;
+  detectedIndicators: ScoreIndicatorContribution[];
+  dampeners: ScoreIndicatorContribution[];
+  absentIndicators: AbsentIndicatorCheck[];
+  labels?: {
+    title: string;
+    whyThisScore: string;
+    increasingIndicators: string;
+    absentIndicators: string;
+    dampenersLabel: string;
+    calculationLabel: string;
+    noIncreasingIndicators: string;
+    noneAbsent: string;
+  };
+}
+
 export interface ScamScanResult {
   id: string;
   timestamp: number;
@@ -68,6 +108,7 @@ export interface ScamScanResult {
   engineNote?: string;
   detectedLanguage?: DetectedLanguageInfo;
   localizedLabels?: LocalizedScanLabels;
+  scoreBreakdown?: ScoreBreakdown;
   urlSummary?: {
     urlsFound: string[];
     hasMaliciousUrl: boolean;

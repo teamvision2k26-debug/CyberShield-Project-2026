@@ -996,7 +996,7 @@ export const CyberAssistantWidget: React.FC = () => {
                             <div className="w-full h-1.5 rounded-full bg-slate-900/80 overflow-hidden">
                               <div
                                 className={`h-full transition-all duration-300 ${vt.barClass}`}
-                                style={{ width: `${Math.max(6, msg.scamRiskScore ?? 0)}%` }}
+                                style={{ width: `${Math.max(0, Math.min(100, msg.scamRiskScore ?? 0))}%` }}
                               />
                             </div>
 

@@ -4,7 +4,12 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
-import { analyzeMessageHybrid } from './server/scamEngine';
+import {
+  analyzeMessageHybrid,
+  type AbsentIndicatorCheck,
+  type ScoreBreakdown,
+  type ScoreIndicatorContribution,
+} from './server/scamEngine';
 import { analyzeUrlsInText } from './server/urlAnalyzer';
 import {
   detectLanguageFromText,
@@ -419,6 +424,35 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
     const vpaRegex = /^[a-z0-9.\-_]{2,64}@[a-z0-9]{2,32}$/;
 
     if (!vpaRegex.test(normalized)) {
+      const invalidBreakdown: ScoreBreakdown = {
+        finalScore: 58,
+        maxPossibleScore: 100,
+        ruleScore: 58,
+        aiScore: null,
+        ruleWeightPercent: 100,
+        aiWeightPercent: 0,
+        isMultiVectorCritical: false,
+        reachedMaxScore: false,
+        summary: 'Scored 58/100 because the address fails standard NPCI VPA syntax (username@bankhandle); not 100/100 because no collect trap or confirmed phishing URL was present.',
+        calculationNote: 'Invalid VPA Syntax Threshold = 58/100',
+        detectedIndicators: [
+          {
+            id: 'invalid_vpa_syntax',
+            label: 'Invalid UPI VPA Format',
+            impact: 58,
+            impactType: 'floor',
+            detail: 'Address does not match standard identifier@psp format.',
+            matchedEvidence: raw,
+          },
+        ],
+        dampeners: [],
+        absentIndicators: [
+          { id: 'upi_collect_trap', label: localCopy.scoreTransparency.checks.upi_collect_trap },
+          { id: 'url_phishing', label: localCopy.scoreTransparency.checks.url_phishing },
+          { id: 'lure_advance_fee', label: localCopy.scoreTransparency.checks.lure_advance_fee },
+        ],
+        labels: localCopy.scoreTransparency.labels,
+      };
       res.json({
         verdict: 'Suspicious',
         detailedRiskLevel: 'MEDIUM RISK',
@@ -441,6 +475,7 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
           ...localCopy.labels,
           verdictLabel: localCopy.verdicts.suspicious,
         },
+        scoreBreakdown: invalidBreakdown,
         details: {
           'Extracted UPI ID': raw,
           'PSP Handle': 'Invalid',
@@ -469,10 +504,29 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
     const suggestionsSet = new Set<string>();
     let score = 6;
     let detectedCategory = 'QR Payment URI';
+    const upiContributions: ScoreIndicatorContribution[] = [
+      {
+        id: 'upi_baseline',
+        label: 'Unverified Beneficiary Baseline',
+        impact: 6,
+        impactType: 'baseline',
+        detail: 'Baseline +6 caution score until recipient name is verified inside your UPI app.',
+      },
+    ];
+    let hasMaliciousEmbeddedUrl = false;
+    let hasUnverifiedEmbeddedUrl = false;
 
     const handleRecognized = knownHandles.has(handle);
     if (!handleRecognized) {
       score += 39; // 45/100 -> Medium Risk / Flagged for Verification (never auto-declared safe or critical fraud alone)
+      upiContributions.push({
+        id: 'unrecognized_psp',
+        label: 'Unrecognized / Uncommon UPI PSP Handle',
+        impact: 39,
+        impactType: 'increase',
+        detail: `@${handle} is not among major recognized NPCI banking handles (+39).`,
+        matchedEvidence: `@${handle}`,
+      });
       warningSigns.push(`Unrecognized or uncommon UPI PSP handle (@${handle}) — requires manual verification.`);
       whySuspicious.push(
         `@${handle} is not among major recognized NPCI banking PSP handles; inspect the verified beneficiary name inside your UPI app before sending any money.`
@@ -502,6 +556,14 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
     );
     if (matchedKeywords.length > 0) {
       score += 54;
+      upiContributions.push({
+        id: 'upi_scam_keywords',
+        label: localCopy.scoreTransparency.checks.kyc_impersonation,
+        impact: 54,
+        impactType: 'increase',
+        detail: `Scam/impersonation keywords detected in VPA or payee name (+54).`,
+        matchedEvidence: matchedKeywords.join(', '),
+      });
       warningSigns.push(
         `Impersonation or scam lure keyword(s) in UPI address/name: ${matchedKeywords.join(', ')}.`
       );
@@ -526,7 +588,16 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
         /(reward|prize|lottery|winner|cashback|refund|gift|claim|bonus|lucky)/i.test(combinedContextLower));
 
     if (payToReceiveCue) {
+      const prev = score;
       score = Math.max(score + 50, 76);
+      upiContributions.push({
+        id: 'upi_collect_trap',
+        label: localCopy.scoreTransparency.checks.upi_collect_trap,
+        impact: score - prev,
+        impactType: 'increase',
+        detail: `Payment collect or pay-to-receive trap detected (+50 / min floor 76).`,
+        matchedEvidence: isUpiUri ? `${uriScheme}${uriAction}` : 'Pay-to-Receive Lure',
+      });
       detectedCategory = 'UPI Payment Collection Scam';
       warningSigns.push(
         'Payment collection trap: scanning this QR or approving the UPI request debits your account instead of crediting a reward or refund.'
@@ -547,7 +618,16 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
       `${parsedPn} ${parsedTn}`
     );
     if (prizeInNote && !payToReceiveCue) {
+      const prev = score;
       score = Math.max(score + 48, 74);
+      upiContributions.push({
+        id: 'upi_prize_note',
+        label: localCopy.scoreTransparency.checks.lure_advance_fee,
+        impact: score - prev,
+        impactType: 'increase',
+        detail: `Lottery or prize lure inside UPI note/payee details (+48 / min floor 74).`,
+        matchedEvidence: parsedTn || parsedPn,
+      });
       detectedCategory = localCopy.categories.scamLottery;
       warningSigns.push(
         'UPI note or payee name promotes an unexpected lottery, prize, or cash reward claim.'
@@ -564,19 +644,81 @@ app.post('/api/check-upi', async (req: Request, res: Response) => {
     if (parsedUrl) {
       const embeddedUrlAnalysis = await analyzeUrlsInText(parsedUrl, { skipLiveCheck: false });
       if (embeddedUrlAnalysis.hasMaliciousUrl || embeddedUrlAnalysis.liveThreatDetected) {
+        hasMaliciousEmbeddedUrl = true;
+        const prev = score;
         score = Math.max(score + 35, 84);
+        upiContributions.push({
+          id: 'upi_embedded_malicious_url',
+          label: localCopy.scoreTransparency.checks.url_phishing,
+          impact: score - prev,
+          impactType: 'increase',
+          detail: `Embedded malicious or phishing URL in &url parameter (+35 / min floor 84).`,
+          matchedEvidence: parsedUrl,
+        });
         detectedCategory = localCopy.categories.scamPhishingUrl;
         warningSigns.push(`QR payment URI embeds a suspicious or phishing URL (${parsedUrl}).`);
         whySuspicious.push('Attackers attach deceptive merchant or verification links inside UPI QR parameters.');
         suggestionsSet.add('Do not open the embedded website link attached to this UPI QR code.');
       } else if (embeddedUrlAnalysis.hasUnverifiedExternalUrl || embeddedUrlAnalysis.hasShortenedUrl) {
+        hasUnverifiedEmbeddedUrl = true;
+        const prev = score;
         score = Math.max(score + 20, 44);
+        upiContributions.push({
+          id: 'upi_embedded_unverified_url',
+          label: localCopy.scoreTransparency.checks.url_phishing,
+          impact: score - prev,
+          impactType: 'increase',
+          detail: `Unverified external or shortened URL in &url parameter (+20 / min floor 44).`,
+          matchedEvidence: parsedUrl,
+        });
         warningSigns.push(`UPI QR contains an unverified external merchant URL (${parsedUrl}).`);
       }
     }
 
     const clampedScore = Math.max(0, Math.min(100, score));
     const isUnfamiliarHandleOnly = !handleRecognized && matchedKeywords.length === 0 && !payToReceiveCue && !prizeInNote;
+
+    const upiAbsentChecks: AbsentIndicatorCheck[] = [
+      handleRecognized
+        ? { id: 'unrecognized_psp', label: 'Unrecognized / Uncommon UPI PSP Handle' }
+        : null,
+      matchedKeywords.length === 0
+        ? { id: 'kyc_impersonation', label: localCopy.scoreTransparency.checks.kyc_impersonation }
+        : null,
+      !payToReceiveCue
+        ? { id: 'upi_collect_trap', label: localCopy.scoreTransparency.checks.upi_collect_trap }
+        : null,
+      !prizeInNote
+        ? { id: 'lure_advance_fee', label: localCopy.scoreTransparency.checks.lure_advance_fee }
+        : null,
+      !hasMaliciousEmbeddedUrl && !hasUnverifiedEmbeddedUrl
+        ? { id: 'url_phishing', label: localCopy.scoreTransparency.checks.url_phishing }
+        : null,
+    ].filter((x): x is AbsentIndicatorCheck => Boolean(x));
+
+    const upiScoreBreakdown: ScoreBreakdown = {
+      finalScore: clampedScore,
+      maxPossibleScore: 100,
+      ruleScore: clampedScore,
+      aiScore: null,
+      ruleWeightPercent: 100,
+      aiWeightPercent: 0,
+      isMultiVectorCritical: clampedScore >= 81 && upiContributions.length > 2,
+      reachedMaxScore: clampedScore === 100,
+      summary:
+        clampedScore === 100
+          ? 'Reached 100/100 genuinely due to multiple combined high-risk UPI fraud traps hitting the maximum ceiling.'
+          : warningSigns.length === 0
+            ? `Scored ${clampedScore}/100: Recognized NPCI handle (@${handle}) with valid VPA syntax and zero fraud traps; ${clampedScore}/100 reflects standard unverified-payee baseline caution.`
+            : `Scored ${clampedScore}/100 from ${upiContributions.filter((c) => c.impactType !== 'baseline').length} detected UPI risk indicator(s) added onto the +6 baseline; remaining threat checks were absent.`,
+      calculationNote: upiContributions
+        .map((c) => `${c.label.split(' ')[0]}: +${c.impact}`)
+        .join(' · ') + ` -> Final: ${clampedScore}/100`,
+      detectedIndicators: upiContributions,
+      dampeners: [],
+      absentIndicators: upiAbsentChecks,
+      labels: localCopy.scoreTransparency.labels,
+    };
 
     const detailedRiskLevel =
       clampedScore >= 81
@@ -712,6 +854,7 @@ Suggestions: ${JSON.stringify(baseSuggestions)}`,
         ...localCopy.labels,
         verdictLabel: localizedVerdictLabel,
       },
+      scoreBreakdown: upiScoreBreakdown,
       details: {
         ...(isUpiUri ? { 'QR Payment Type': `${uriScheme}${uriAction}` } : {}),
         'Extracted UPI ID': raw,
@@ -849,6 +992,66 @@ app.post('/api/scan-screenshot', async (req: Request, res: Response) => {
         ? localCopy.verdicts.suspicious
         : localCopy.verdicts.safeIndicators);
 
+    const visionIndicators: ScoreIndicatorContribution[] =
+      Array.isArray(parsed.warningSigns) && parsed.warningSigns.length > 0
+        ? parsed.warningSigns.slice(0, 4).map((w: string, i: number) => ({
+            id: `vision_${i}`,
+            label: i === 0 ? 'Screenshot Vision Analysis' : `Visual Risk Signal #${i + 1}`,
+            impact: i === 0 ? aiScore : 0,
+            impactType: 'ai_blend' as const,
+            detail: w,
+          }))
+        : aiScore > 0
+          ? [
+              {
+                id: 'vision_score',
+                label: 'Screenshot Vision Analysis',
+                impact: aiScore,
+                impactType: 'ai_blend' as const,
+                detail: String(parsed.summary || 'Visual scam indicators analyzed from image.'),
+              },
+            ]
+          : [];
+
+    const combinedBreakdownIndicators = [
+      ...(hybridCheck?.scoreBreakdown?.detectedIndicators || []),
+      ...visionIndicators.filter(
+        (vi) =>
+          !(hybridCheck?.scoreBreakdown?.detectedIndicators || []).some(
+            (di) => di.detail.toLowerCase().includes(vi.detail.toLowerCase().slice(0, 24))
+          )
+      ),
+    ];
+
+    const screenshotScoreBreakdown: ScoreBreakdown = {
+      finalScore: clampedScore,
+      maxPossibleScore: 100,
+      ruleScore: hybridCheck ? hybridCheck.riskScore : 0,
+      aiScore,
+      ruleWeightPercent: hybridCheck && hybridCheck.riskScore >= aiScore ? 100 : 0,
+      aiWeightPercent: !hybridCheck || aiScore > hybridCheck.riskScore ? 100 : 0,
+      isMultiVectorCritical: Boolean(
+        clampedScore >= 81 &&
+          (hybridCheck?.scoreBreakdown?.isMultiVectorCritical || combinedBreakdownIndicators.length >= 2)
+      ),
+      reachedMaxScore: clampedScore === 100,
+      summary:
+        clampedScore === 0
+          ? localCopy.scoreTransparency.summaryZero
+          : clampedScore === 100
+            ? localCopy.scoreTransparency.summaryCriticalMax(Math.max(1, combinedBreakdownIndicators.length))
+            : `Scored ${clampedScore}/100 (higher of Gemini Vision ${aiScore}/100 and Extracted Text Rules ${
+                hybridCheck?.riskScore ?? 0
+              }/100).`,
+      calculationNote: `Max(Gemini Vision ${aiScore}/100, Text Rules ${hybridCheck?.riskScore ?? 0}/100) = ${clampedScore}/100`,
+      detectedIndicators: combinedBreakdownIndicators,
+      dampeners: hybridCheck?.scoreBreakdown?.dampeners || [],
+      absentIndicators:
+        hybridCheck?.scoreBreakdown?.absentIndicators ||
+        Object.entries(localCopy.scoreTransparency.checks).map(([id, label]) => ({ id, label })),
+      labels: localCopy.scoreTransparency.labels,
+    };
+
     res.json({
       verdict,
       riskScore: clampedScore,
@@ -878,6 +1081,7 @@ app.post('/api/scan-screenshot', async (req: Request, res: Response) => {
         ...localCopy.labels,
         verdictLabel,
       },
+      scoreBreakdown: screenshotScoreBreakdown,
       details: {
         source: 'Screenshot Image + Gemini 4 Hydrogen Vision',
         extractedUrls: hybridCheck?.urlSummary?.urlsFound?.join(', ') || 'None detected',
@@ -1236,7 +1440,8 @@ STRICT RULES FOR ACCURACY & HONESTY:
 
 SCORING:
 - Educational question: scamRiskScore 0-10, riskVerdict "INFO"
-- Verified safe payload: 0-24 "SAFE"; Borderline: 25-54 "CAUTION"; Likely scam: 55-79 "SUSPICIOUS"; Clear fraud/malware/UPI trap: 80-100 "HIGH_RISK".
+- Score strictly and consistently from actual detected scam indicators (never inflate single-indicator messages to 100/100; assign 0 if zero threat indicators are present):
+  Verified safe / benign payload: 0-20 "SAFE"; Borderline / unverified: 21-54 "CAUTION"; Single-vector suspicious: 55-84 "SUSPICIOUS" or "HIGH_RISK"; Corroborated multi-vector severe fraud (reserve 100/100 strictly for maximum multi-vector critical threats): 85-100 "HIGH_RISK".
 - Fill 2-4 concise indicators ("safe"|"suspicious"), 2-4 instantProtectionSteps, 2-3 contextual followUpSuggestions, detectedLanguageCode (ISO 639-1), and detectedLanguageName.`;
 
     const responseSchemaConfig = {
@@ -1572,6 +1777,39 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
     let explanation = '';
     let relatedGuideId: string | undefined;
 
+    const qrContributions: ScoreIndicatorContribution[] = [
+      {
+        id: 'qr_baseline',
+        label: 'Unverified QR Matrix Baseline',
+        impact: 6,
+        impactType: 'baseline',
+        detail: 'Encoded QR payloads start with a +6 baseline caution until inspected.',
+      },
+    ];
+    const applyQrFloor = (
+      floor: number,
+      id: string,
+      label: string,
+      detail: string,
+      matchedEvidence?: string
+    ) => {
+      const prev = score;
+      score = Math.max(score, floor);
+      qrContributions.push({
+        id,
+        label,
+        impact: score > prev ? score - prev : 0,
+        impactType: score > prev ? 'floor' : 'increase',
+        detail:
+          score > prev
+            ? `${detail} (raised floor from ${prev} to ${score})`
+            : `${detail} (threshold ${floor} already covered by higher score ${prev})`,
+        matchedEvidence,
+      });
+    };
+
+    const firedQrChecks = new Set<string>();
+
     // 1. Inspect any URLs inside the QR code (target URL, redirect param, embedded UPI url, email/SMS/vCard links)
     const urlTextForCheck = parsedQr.urlsToInspect.length > 0 ? parsedQr.urlsToInspect.join(' ') : '';
     const urlSummary = urlTextForCheck
@@ -1596,63 +1834,91 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
     if (urlSummary && urlSummary.findings.length > 0) {
       for (const f of urlSummary.findings) {
         if (!f.isValidFormat) {
-          score = Math.max(score, 52);
+          firedQrChecks.add('url_structure');
+          applyQrFloor(52, `qr_malformed_${f.rawUrl}`, 'Malformed URL Structure', `Malformed URL (${f.rawUrl})`, f.rawUrl);
           warningSigns.push(`Malformed or suspicious URL structure detected (${f.rawUrl}).`);
           flaggedTokens.add(f.rawUrl);
         }
         if (f.liveReputation === 'malicious') {
-          score = Math.max(score, 92);
+          firedQrChecks.add('live_blocklist');
+          applyQrFloor(
+            92,
+            `qr_live_${f.hostname}`,
+            'Live Threat Intelligence Blocklist',
+            `Flagged for ${f.liveThreatTypes.join(', ')}`,
+            f.hostname || f.rawUrl
+          );
           warningSigns.push(`Live threat intelligence flagged ${f.hostname} (${f.liveThreatTypes.join(', ')}).`);
           flaggedTokens.add(f.hostname || f.rawUrl);
           relatedGuideId = 'guide-phishing';
         }
         if (f.impersonatedBrand) {
-          score = Math.max(score, 84);
+          firedQrChecks.add('brand_impersonation');
           const reasonLabel =
             f.impersonationReason === 'misleading_subdomain'
               ? 'misleading subdomain spoofing'
               : f.impersonationReason === 'typosquatting'
                 ? 'lookalike typosquatting domain'
                 : 'unauthorized brand keyword in domain';
+          applyQrFloor(
+            84,
+            `qr_brand_${f.hostname}`,
+            'Brand Impersonation / Lookalike Domain',
+            `Possible ${f.impersonatedBrand} impersonation via ${reasonLabel}`,
+            f.hostname
+          );
           warningSigns.push(`Possible ${f.impersonatedBrand} impersonation via ${reasonLabel} (${f.hostname}).`);
           flaggedTokens.add(f.hostname);
           relatedGuideId = 'guide-phishing';
         }
         if (f.isIpAddress) {
-          score = Math.max(score, 74);
+          firedQrChecks.add('obfuscated_host');
+          applyQrFloor(74, `qr_ip_${f.hostname}`, 'Raw IP Address Host', `Points to IP ${f.hostname}`, f.hostname);
           warningSigns.push(`QR link points directly to a raw IP address (${f.hostname}) instead of a verified domain.`);
           flaggedTokens.add(f.hostname);
         }
         if (f.isPunycode) {
-          score = Math.max(score, 72);
+          firedQrChecks.add('obfuscated_host');
+          applyQrFloor(72, `qr_puny_${f.hostname}`, 'Punycode Homograph Domain', `Internationalized domain ${f.hostname}`, f.hostname);
           warningSigns.push(`Internationalized Punycode domain (${f.hostname}) may disguise homograph lookalike characters.`);
           flaggedTokens.add(f.hostname);
         }
         if (f.hasCredentialAtSymbol) {
-          score = Math.max(score, 78);
+          firedQrChecks.add('obfuscated_host');
+          applyQrFloor(78, `qr_at_${f.hostname}`, 'Credential "@" Redirect Trick', 'URL uses @ host obfuscation', f.rawUrl);
           warningSigns.push('URL contains an "@" credential obfuscation symbol to mask the real destination host.');
           flaggedTokens.add(f.rawUrl);
         }
         if (f.hasDangerousExtension) {
-          score = Math.max(score, 86);
+          firedQrChecks.add('executable_command');
+          applyQrFloor(86, `qr_apk_${f.hostname}`, 'APK / Executable Download', 'Triggers direct executable/APK download', f.rawUrl);
           warningSigns.push('QR code triggers a direct executable or APK file download—common in banking spyware scams.');
           flaggedTokens.add(f.rawUrl);
           relatedGuideId = 'guide-malware';
         }
         if (f.hasCredentialHarvestingPath || f.hasGenericBankPhishCue) {
-          score = Math.max(score, 78);
+          firedQrChecks.add('credential_path');
+          applyQrFloor(78, `qr_cred_${f.hostname}`, 'Credential / KYC Harvesting Path', `Suspicious login/KYC path in ${f.hostname}`, f.hostname);
           warningSigns.push(`Phishing login/KYC/credential path detected in URL (${f.hostname}).`);
           flaggedTokens.add(f.hostname);
           relatedGuideId = 'guide-phishing';
         }
         if (f.hasFakePrizeSlug) {
-          score = Math.max(score, 76);
+          firedQrChecks.add('prize_lure');
+          applyQrFloor(76, `qr_prize_${f.hostname}`, 'Fake Reward / Prize Slug', 'URL path promotes prize/lottery bait', f.hostname);
           warningSigns.push('URL contains fake reward, lottery, or prize-claim bait.');
           flaggedTokens.add(f.hostname);
         }
         if (f.isShortener) {
           if (f.redirectStatus === 'resolved_malicious') {
-            score = Math.max(score, 86);
+            firedQrChecks.add('redirect_shortener');
+            applyQrFloor(
+              86,
+              `qr_short_mal_${f.hostname}`,
+              'Shortener Redirecting to Threat Target',
+              `Redirects to malicious destination (${f.resolvedDestinationUrl || 'hidden'})`,
+              f.hostname
+            );
             warningSigns.push(
               `Shortened QR link (${f.hostname}) redirects to a high-risk destination (${f.resolvedDestinationUrl || 'hidden'}).`
             );
@@ -1661,7 +1927,8 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
               `Shortened QR link (${f.hostname}) resolved safely to official domain ${f.resolvedDestinationUrl}.`
             );
           } else {
-            score = Math.max(score, 44);
+            firedQrChecks.add('redirect_shortener');
+            applyQrFloor(44, `qr_short_${f.hostname}`, 'Shortened / Hidden Destination URL', `Hides final target via ${f.hostname}`, f.hostname);
             warningSigns.push(
               `Shortened URL (${f.hostname}) hides its final destination${
                 f.resolvedDestinationUrl ? ` (${f.resolvedDestinationUrl})` : ' and could not be verified'
@@ -1671,12 +1938,26 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
           flaggedTokens.add(f.hostname);
         } else if (f.hasRedirectParam || f.resolvedDestinationUrl) {
           if (f.redirectStatus === 'resolved_malicious') {
-            score = Math.max(score, 84);
+            firedQrChecks.add('redirect_shortener');
+            applyQrFloor(
+              84,
+              `qr_redir_mal_${f.hostname}`,
+              'Malicious Embedded Redirect',
+              `Forwards to suspicious target (${f.resolvedDestinationUrl || f.embeddedRedirectTarget})`,
+              f.resolvedDestinationUrl || f.embeddedRedirectTarget
+            );
             warningSigns.push(
               `Embedded redirect sends users to a suspicious target (${f.resolvedDestinationUrl || f.embeddedRedirectTarget}).`
             );
           } else if (f.redirectStatus !== 'resolved_official') {
-            score = Math.max(score, 42);
+            firedQrChecks.add('redirect_shortener');
+            applyQrFloor(
+              42,
+              `qr_redir_ext_${f.hostname}`,
+              'Unverified Redirect Parameter',
+              `Forwards to unverified target (${f.resolvedDestinationUrl || f.embeddedRedirectTarget || 'unknown'})`,
+              f.resolvedDestinationUrl || f.embeddedRedirectTarget
+            );
             warningSigns.push(
               `Redirect parameter forwards users to an unverified external target (${
                 f.resolvedDestinationUrl || f.embeddedRedirectTarget || 'unknown'
@@ -1685,16 +1966,28 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
           }
         }
         if (f.protocol === 'http:') {
+          firedQrChecks.add('unencrypted_channel');
+          const prev = score;
           score = Math.max(score + 12, 32);
+          qrContributions.push({
+            id: `qr_http_${f.hostname}`,
+            label: 'Unencrypted HTTP Transport',
+            impact: score - prev,
+            impactType: 'increase',
+            detail: `Unencrypted HTTP connection (+12 / min floor 32) on ${f.hostname}.`,
+            matchedEvidence: 'http://',
+          });
           warningSigns.push(`Unencrypted HTTP connection (${f.hostname}) exposes submitted data in plain text.`);
         }
         if (!f.isOfficialTrustedDomain && f.hasSuspiciousTld) {
-          score = Math.max(score, 46);
+          firedQrChecks.add('url_structure');
+          applyQrFloor(46, `qr_tld_${f.hostname}`, 'High-Abuse Domain TLD', `Domain uses high-abuse TLD (${f.hostname})`, f.hostname);
           warningSigns.push(`Domain uses a high-abuse top-level domain (${f.hostname}).`);
           flaggedTokens.add(f.hostname);
         }
         if (!f.isOfficialTrustedDomain && f.hasSuspiciousParamsOrPath && !f.hasCredentialHarvestingPath) {
-          score = Math.max(score, 42);
+          firedQrChecks.add('url_structure');
+          applyQrFloor(42, `qr_params_${f.hostname}`, 'Suspicious URL Parameters', `Suspicious parameters on ${f.hostname}`, f.hostname);
           warningSigns.push(`Suspicious verification or lure keywords appear in URL (${f.hostname}).`);
         }
         if (
@@ -1705,7 +1998,14 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
         ) {
           safeIndicators.push(`Matches recognized official/trusted domain (${f.hostname}) over HTTPS.`);
         } else if (f.isValidFormat && !f.isOfficialTrustedDomain && warningSigns.length === 0) {
-          score = Math.max(score, 28);
+          firedQrChecks.add('unverified_domain');
+          applyQrFloor(
+            28,
+            `qr_unverified_${f.hostname}`,
+            'Unverified Third-Party Domain',
+            `External domain (${f.hostname}) is not on the recognized official list`,
+            f.hostname
+          );
           warningSigns.push(
             `External third-party domain (${f.hostname}) could not be verified as an official portal; confirm authenticity before entering personal or payment info.`
           );
@@ -1730,7 +2030,14 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       ]);
 
       if (upi.action === 'collect' || upi.action === 'mandate') {
-        score = Math.max(score, 82);
+        firedQrChecks.add('upi_collect');
+        applyQrFloor(
+          82,
+          'qr_upi_collect',
+          localCopy.scoreTransparency.checks.upi_collect_trap,
+          `Encodes UPI "${upi.action.toUpperCase()}" debit/mandate request`,
+          `upi://${upi.action}`
+        );
         category = 'UPI Payment Collection Scam';
         warningSigns.push(
           `QR encodes a UPI "${upi.action.toUpperCase()}" request—authorizing it debits your bank account or creates an auto-debit mandate.`
@@ -1743,14 +2050,16 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
         const normalizedVpa = upi.payeeAddress.toLowerCase();
         const vpaValid = /^[a-z0-9.\-_]{2,64}@[a-z0-9]{2,32}$/.test(normalizedVpa);
         if (!vpaValid) {
-          score = Math.max(score, 62);
+          firedQrChecks.add('upi_syntax');
+          applyQrFloor(62, 'qr_upi_invalid', 'Invalid UPI VPA Syntax', `Malformed payee address (${upi.payeeAddress})`, upi.payeeAddress);
           warningSigns.push(`Invalid UPI address syntax (${upi.payeeAddress}).`);
           flaggedTokens.add(upi.payeeAddress);
         } else {
           const [localPart, handle] = normalizedVpa.split('@');
           const handleRecognized = knownHandles.has(handle);
           if (!handleRecognized) {
-            score = Math.max(score, 44);
+            firedQrChecks.add('unrecognized_psp');
+            applyQrFloor(44, 'qr_upi_psp', 'Unrecognized UPI PSP Handle', `Handle @${handle} requires manual verification`, `@${handle}`);
             warningSigns.push(`Uncommon or unrecognized UPI PSP bank handle (@${handle}) requires manual verification.`);
             flaggedTokens.add(`@${handle}`);
           } else {
@@ -1765,7 +2074,14 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
           const combinedLower = `${localPart} ${(upi.payeeName || '').toLowerCase()} ${(upi.note || '').toLowerCase()}`;
           const matched = scamKeywords.filter((kw) => combinedLower.includes(kw));
           if (matched.length > 0) {
-            score = Math.max(score, 78);
+            firedQrChecks.add('upi_keywords');
+            applyQrFloor(
+              78,
+              'qr_upi_keywords',
+              localCopy.scoreTransparency.checks.kyc_impersonation,
+              `Impersonation/scam keywords in payment QR`,
+              matched.join(', ')
+            );
             category = 'UPI Fraud / Impersonation QR';
             warningSigns.push(`Suspicious scam or impersonation keyword(s) found in payment QR: ${matched.join(', ')}.`);
             matched.forEach((m) => flaggedTokens.add(m));
@@ -1776,7 +2092,14 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
             Boolean(upi.amount && Number(upi.amount) > 0) &&
             /(reward|prize|lottery|winner|cashback|refund|gift|claim|bonus|lucky)/i.test(combinedLower)
           ) {
-            score = Math.max(score, 85);
+            firedQrChecks.add('upi_collect');
+            applyQrFloor(
+              85,
+              'qr_upi_pay_to_receive',
+              localCopy.scoreTransparency.checks.upi_collect_trap,
+              `Pre-filled outgoing ₹${upi.amount} payment paired with prize/refund bait`,
+              `₹${upi.amount}`
+            );
             category = 'UPI Pay-to-Receive Trap';
             warningSigns.push(
               `Pre-filled outgoing payment of ₹${upi.amount} paired with prize/refund bait—scanning sends money out of your account.`
@@ -1787,7 +2110,8 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       } else if (upi.action === 'emvco') {
         safeIndicators.push('Structured BharatQR / EMVCo merchant QR payload detected.');
       } else {
-        score = Math.max(score, 58);
+        firedQrChecks.add('upi_syntax');
+        applyQrFloor(58, 'qr_upi_missing_vpa', 'Missing UPI Payee VPA', 'Payment QR omits payee VPA parameter');
         warningSigns.push('UPI payment QR is missing a valid payee VPA (pa) parameter.');
       }
 
@@ -1796,17 +2120,19 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
     } else if (parsedQr.format === 'WIFI' && parsedQr.wifi) {
       const enc = (parsedQr.wifi.encryption || 'OPEN').toUpperCase();
       if (enc === 'NOPASS' || enc === 'OPEN' || enc === 'WEP') {
-        score = Math.max(score, 48);
+        firedQrChecks.add('unencrypted_channel');
+        applyQrFloor(48, 'qr_wifi_open', 'Open / Weak Wi-Fi Encryption', `Wi-Fi uses ${enc} security`, enc);
         warningSigns.push(`Wi-Fi QR uses ${enc === 'WEP' ? 'weak WEP' : 'unencrypted Open'} security, exposing traffic to eavesdropping.`);
         safetySuggestions.add('Avoid banking, UPI payments, or password logins on open public Wi-Fi; confirm the SSID with staff.');
       } else {
-        score = Math.max(score, 12);
+        applyQrFloor(12, 'qr_wifi_wpa', 'Encrypted Wi-Fi Connection Verification', `Uses ${enc} encryption (+12 venue verification baseline)`, enc);
         safeIndicators.push(`Uses encrypted ${enc} Wi-Fi authentication.`);
         safetySuggestions.add('Confirm the Wi-Fi network name matches an official sign from the venue before connecting.');
       }
     } else if (parsedQr.format === 'PHONE') {
       if (parsedQr.ussdSuspected) {
-        score = Math.max(score, 88);
+        firedQrChecks.add('executable_command');
+        applyQrFloor(88, 'qr_phone_ussd', 'Malicious USSD / MMI Dialer Command', 'Encodes call-forwarding/MMI USSD code', parsedQr.raw);
         category = 'Malicious USSD / Call-Forwarding QR';
         warningSigns.push(
           'QR encodes a USSD / MMI dialer command (e.g. *21* call forwarding), which can divert your OTP calls or SMS to attackers.'
@@ -1815,7 +2141,8 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       } else {
         const dialNum = parsedQr.extractedFields[0]?.value || '';
         if (/^(\+92|\+234|\+880|\+371|\+881|\+882)/.test(dialNum.replace(/\s+/g, ''))) {
-          score = Math.max(score, 52);
+          firedQrChecks.add('intl_caller');
+          applyQrFloor(52, 'qr_phone_intl', 'High-Risk International Dial Prefix', 'Suspicious cross-border prefix in tel QR', dialNum);
           warningSigns.push('Phone QR dials an international prefix frequently abused in support/impersonation scams.');
         } else {
           safeIndicators.push('Standard telephone dialer QR with no hidden USSD forwarding command.');
@@ -1824,17 +2151,19 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       }
     } else if (parsedQr.format === 'APP_LINK') {
       const scheme = parsedQr.suspiciousUriScheme || 'intent';
+      firedQrChecks.add('executable_command');
       if (scheme === 'javascript' || scheme === 'data') {
-        score = Math.max(score, 92);
+        applyQrFloor(92, 'qr_app_script', 'Executable Script / Data URI QR', `Dangerous "${scheme}:" payload`, `${scheme}:`);
         category = 'Executable Script / Data URI QR';
         warningSigns.push(`Dangerous "${scheme}:" payload can execute malicious browser scripts or deceptive fake pages.`);
       } else {
-        score = Math.max(score, 46);
+        applyQrFloor(46, 'qr_app_intent', 'Deep-Link / App Intent QR', `Launches external scheme (${scheme}://)`, `${scheme}://`);
         warningSigns.push(`Deep-link QR (${scheme}://) attempts to launch an external app or installer directly.`);
       }
       safetySuggestions.add('Never install APKs or unknown apps launched from QR codes; use official app stores only.');
     }
 
+    let inheritedTextBreakdown: ScoreBreakdown | undefined;
     // 3. Hybrid scam text check for Text / SMS / Email / vCard / mixed notes
     if (
       parsedQr.format === 'TEXT' ||
@@ -1857,6 +2186,7 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       });
       if (textScan.riskScore > score) {
         score = textScan.riskScore;
+        inheritedTextBreakdown = textScan.scoreBreakdown;
       }
       for (const w of textScan.warningSigns) {
         if (!warningSigns.includes(w)) warningSigns.push(w);
@@ -1915,6 +2245,65 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       }
     }
 
+    const qrAbsentList: AbsentIndicatorCheck[] = [
+      !firedQrChecks.has('live_blocklist')
+        ? { id: 'qr_live_blocklist', label: 'Live Threat Intelligence Blocklist Match' }
+        : null,
+      !firedQrChecks.has('brand_impersonation')
+        ? { id: 'qr_brand', label: 'Brand Impersonation / Lookalike Domain' }
+        : null,
+      !firedQrChecks.has('credential_path')
+        ? { id: 'qr_cred_path', label: localCopy.scoreTransparency.checks.credential_theft }
+        : null,
+      !firedQrChecks.has('upi_collect') && !firedQrChecks.has('upi_keywords')
+        ? { id: 'qr_upi_trap', label: localCopy.scoreTransparency.checks.upi_collect_trap }
+        : null,
+      !firedQrChecks.has('executable_command')
+        ? { id: 'qr_exec', label: 'Malicious APK / Executable Script / USSD Command' }
+        : null,
+      !firedQrChecks.has('obfuscated_host')
+        ? { id: 'qr_obf', label: 'Obfuscated IP Address / "@" Redirect / Punycode' }
+        : null,
+      !firedQrChecks.has('redirect_shortener')
+        ? { id: 'qr_redir', label: 'Hidden URL Shortener or Suspicious Redirect' }
+        : null,
+      !firedQrChecks.has('unencrypted_channel')
+        ? { id: 'qr_http_open', label: 'Unencrypted HTTP Link / Open Wi-Fi' }
+        : null,
+    ].filter((x): x is AbsentIndicatorCheck => Boolean(x));
+
+    const qrRiskCount = qrContributions.filter((c) => c.impactType !== 'baseline').length;
+    const qrScoreBreakdown: ScoreBreakdown = inheritedTextBreakdown
+      ? {
+          ...inheritedTextBreakdown,
+          finalScore: clampedScore,
+          reachedMaxScore: clampedScore === 100,
+        }
+      : {
+          finalScore: clampedScore,
+          maxPossibleScore: 100,
+          ruleScore: clampedScore,
+          aiScore: null,
+          ruleWeightPercent: 100,
+          aiWeightPercent: 0,
+          isMultiVectorCritical: qrRiskCount >= 2 && clampedScore >= 81,
+          reachedMaxScore: clampedScore === 100,
+          summary:
+            qrRiskCount === 0
+              ? `Scored ${clampedScore}/100 (Safe): Carries only the +${clampedScore} baseline QR caution with zero phishing, malware, redirect, or payment-trap indicators.`
+              : clampedScore === 100
+                ? `Reached 100/100 genuinely across ${qrRiskCount} critical QR threat indicators.`
+                : `Scored ${clampedScore}/100 from ${qrRiskCount} detected QR risk indicator(s); highest triggered risk threshold governed the score while ${qrAbsentList.length} other threat checks were absent.`,
+          calculationNote:
+            qrRiskCount === 0
+              ? `QR Format Baseline: +${clampedScore} (0 threats found) -> Final: ${clampedScore}/100`
+              : `QR Inspector Rules (${qrRiskCount} trigger${qrRiskCount === 1 ? '' : 's'}) -> Governing Score: ${clampedScore}/100`,
+          detectedIndicators: qrContributions,
+          dampeners: [],
+          absentIndicators: qrAbsentList,
+          labels: localCopy.scoreTransparency.labels,
+        };
+
     res.json({
       rawPayload: payload,
       format: parsedQr.format,
@@ -1935,6 +2324,7 @@ app.post('/api/analyze-qr', async (req: Request, res: Response) => {
       flaggedTokens: Array.from(flaggedTokens),
       relatedGuideId,
       detectedLanguage: detectedLang,
+      scoreBreakdown: qrScoreBreakdown,
       disclaimer: localCopy.disclaimer,
     });
   } catch (err: any) {

@@ -15,6 +15,7 @@ import {
 import { UserDashboardIcon } from '../components/FeatureIcons';
 import { useApp } from '../context/AppContext';
 import { buildDashboardRecommendations } from '../utils/recommendationEngine';
+import { ScoreBreakdownPanel } from '../components/scanner/ScoreBreakdownPanel';
 import type { ScamScanResult, QuizTopic } from '../types';
 
 export const DashboardPage: React.FC = () => {
@@ -322,6 +323,10 @@ export const DashboardPage: React.FC = () => {
                   {activeModalScan.explanation}
                 </p>
               </div>
+
+              {activeModalScan.scoreBreakdown && (
+                <ScoreBreakdownPanel breakdown={activeModalScan.scoreBreakdown} compact />
+              )}
 
               <div className="space-y-2">
                 <span className="text-xs font-bold text-emerald-300">{t.dashboard.recommendedActionsLabel}</span>

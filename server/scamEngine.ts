@@ -101,6 +101,37 @@ export interface ScamRecommendationDetails {
   relatedGuideId?: string;
 }
 
+export interface ScoreIndicatorContribution {
+  id: string;
+  label: string;
+  impact: number;
+  impactType: 'increase' | 'floor' | 'ai_blend' | 'dampener' | 'baseline';
+  detail: string;
+  matchedEvidence?: string;
+}
+
+export interface AbsentIndicatorCheck {
+  id: string;
+  label: string;
+}
+
+export interface ScoreBreakdown {
+  finalScore: number;
+  maxPossibleScore: number;
+  ruleScore: number;
+  aiScore?: number | null;
+  ruleWeightPercent?: number;
+  aiWeightPercent?: number;
+  isMultiVectorCritical: boolean;
+  reachedMaxScore: boolean;
+  summary: string;
+  calculationNote: string;
+  detectedIndicators: ScoreIndicatorContribution[];
+  dampeners: ScoreIndicatorContribution[];
+  absentIndicators: AbsentIndicatorCheck[];
+  labels?: LocalizedScamCopy['scoreTransparency']['labels'];
+}
+
 export interface HybridScanResponse {
   riskLevel: CanonicalRiskLevel;
   detailedRiskLevel: DetailedRiskLevel;
@@ -119,6 +150,7 @@ export interface HybridScanResponse {
   engineNote: string;
   detectedLanguage?: DetectedLanguageInfo;
   localizedLabels?: LocalizedScamCopy['labels'] & { verdictLabel: string };
+  scoreBreakdown?: ScoreBreakdown;
   urlSummary: {
     urlsFound: string[];
     hasMaliciousUrl: boolean;
@@ -235,6 +267,13 @@ function detectBenignContext(text: string, sender: string | undefined, urlSummar
   };
 }
 
+interface WeightedSignalContribution {
+  signal: RuleSignal;
+  factor: number;
+  contribution: number;
+  isPrimary: boolean;
+}
+
 function evaluateRuleSignals(
   text: string,
   sender: string | undefined,
@@ -248,6 +287,9 @@ function evaluateRuleSignals(
   rawScore: number;
   floorScore: number;
   primaryCategoryKey: keyof ReturnType<typeof getLocalizedMessages>['categories'];
+  weightedContributions: WeightedSignalContribution[];
+  isConfirmedCriticalScam: boolean;
+  dampeningApplied: number;
 } {
   const L = getLocalizedMessages(lang);
   const lower = text.toLowerCase();
@@ -1145,6 +1187,9 @@ function evaluateRuleSignals(
   // Compute raw score honestly: 0 when ZERO signals triggered, calibrated 1..100 when signals exist
   let rawScore = 0;
   let maxFloor = 0;
+  const weightedContributions: WeightedSignalContribution[] = [];
+  let isConfirmedCriticalScam = false;
+  let dampeningApplied = 0;
 
   if (signals.length > 0) {
     let totalWeight = 0;
@@ -1152,7 +1197,14 @@ function evaluateRuleSignals(
 
     sortedWeights.forEach((sig, index) => {
       const factor = index === 0 ? 1 : index === 1 ? 0.55 : 0.35;
-      totalWeight += sig.weight * factor;
+      const contrib = sig.weight * factor;
+      totalWeight += contrib;
+      weightedContributions.push({
+        signal: sig,
+        factor,
+        contribution: Math.round(contrib),
+        isPrimary: index === 0,
+      });
       if (sig.floorScore && sig.floorScore > maxFloor) {
         maxFloor = sig.floorScore;
       }
@@ -1175,7 +1227,7 @@ function evaluateRuleSignals(
       (s) => s.id !== sortedWeights[0]?.id && s.weight >= 16
     ).length;
 
-    const isConfirmedCriticalScam =
+    isConfirmedCriticalScam =
       (urlSummary.liveThreatDetected && signals.length >= 2) ||
       coreFraudCategories.size >= 2 ||
       (maxFloor >= 70 && corroboratingNonTrivialCount >= 2);
@@ -1184,6 +1236,7 @@ function evaluateRuleSignals(
       rawScore = Math.min(100, Math.max(RISK_SCORE_CONFIG.highMax + 5, Math.max(rawScore, maxFloor)));
     } else {
       if (maxFloor === 0 && !urlSummary.hasMaliciousUrl) {
+        dampeningApplied = benign.dampeningPoints;
         rawScore = Math.max(1, rawScore - benign.dampeningPoints);
       }
       // Single-vector scams remain in HIGH RISK (70..96) rather than automatically jumping to 100
@@ -1234,6 +1287,9 @@ function evaluateRuleSignals(
     rawScore,
     floorScore: maxFloor,
     primaryCategoryKey,
+    weightedContributions,
+    isConfirmedCriticalScam,
+    dampeningApplied,
   };
 }
 
@@ -1595,6 +1651,13 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
   // Step 4: Weighted Risk Scoring & Confidence Fusion
   let finalScore = ruleResult.rawScore;
   let confidence = 78;
+  let fusionMode:
+    | 'critical_max'
+    | 'strong_rule_floor'
+    | 'clean_zero'
+    | 'ai_novel_semantic'
+    | 'hybrid_blend'
+    | 'deterministic_only' = 'deterministic_only';
 
   if (geminiResult) {
     const hasStrongRuleProof = ruleResult.floorScore >= 65 || urlSummary.hasMaliciousUrl;
@@ -1613,28 +1676,34 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
     if (ruleResult.rawScore === 100 && geminiResult.risk_score >= 65) {
       // Confirmed multi-vector scam remains 100/100
       finalScore = 100;
+      fusionMode = 'critical_max';
       confidence = Math.min(99, Math.max(geminiResult.confidence, 92));
     } else if (hasStrongRuleProof) {
       // Never let strong fraud evidence drop below deterministic floor
       const blended = Math.round(0.45 * ruleResult.rawScore + 0.55 * geminiResult.risk_score);
       finalScore = Math.max(ruleResult.floorScore, blended);
+      fusionMode = 'strong_rule_floor';
       confidence = Math.min(98, Math.max(geminiResult.confidence, 85));
     } else if (isCleanZeroRule && (hasStrongBenignContext || geminiResult.risk_score <= 18)) {
       // Clean safe messages with zero rule/URL indicators stay strictly 0/100 (no artificial 1..4 padding)
       finalScore = 0;
+      fusionMode = 'clean_zero';
       confidence = Math.min(96, Math.max(82, geminiResult.confidence));
     } else if (isCleanZeroRule && geminiResult.risk_score >= 35) {
       // Novel semantic scam caught by Gemini when deterministic keywords didn't match
       finalScore = Math.round(0.25 * ruleResult.rawScore + 0.75 * geminiResult.risk_score);
+      fusionMode = 'ai_novel_semantic';
       confidence = Math.round(Math.max(55, Math.min(90, geminiResult.confidence - 10)));
     } else {
       finalScore = Math.round(0.45 * ruleResult.rawScore + 0.55 * geminiResult.risk_score);
+      fusionMode = 'hybrid_blend';
       const agreementGap = Math.abs(ruleResult.rawScore - geminiResult.risk_score);
       confidence = Math.round(
         Math.max(42, Math.min(96, geminiResult.confidence - (agreementGap > 30 ? 15 : 0)))
       );
     }
   } else {
+    fusionMode = 'deterministic_only';
     // Pure deterministic Rule + URL confidence calculation
     if (ruleResult.rawScore === 100 || urlSummary.liveThreatDetected) {
       confidence = 95;
@@ -1680,12 +1749,15 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
   );
 
   // If message has an unverified external URL and score sat below moderate without benign context, elevate into uncertain band
+  const preStep5Score = finalScore;
+  let elevatedUnverifiedUrl = false;
   if (
     hasOnlyShortenerOrUnknownUrl &&
     benign.matchedContexts.length === 0 &&
     finalScore < 26
   ) {
     finalScore = 26;
+    elevatedUnverifiedUrl = true;
   }
 
   const detailedRiskLevel = mapScoreToDetailedLevel(finalScore, {
@@ -1917,6 +1989,18 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
       ? [explanation]
       : [];
 
+  const scoreBreakdown = buildHybridScoreBreakdown({
+    L,
+    finalScore,
+    preStep5Score,
+    elevatedUnverifiedUrl,
+    ruleResult,
+    geminiResult,
+    fusionMode,
+    urlSummary,
+    benign,
+  });
+
   return {
     riskLevel,
     detailedRiskLevel,
@@ -1938,6 +2022,7 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
       ...L.labels,
       verdictLabel: localizedVerdictLabel,
     },
+    scoreBreakdown,
     urlSummary: {
       urlsFound: urlSummary.urlsFound,
       hasMaliciousUrl: urlSummary.hasMaliciousUrl,
@@ -1948,6 +2033,267 @@ export async function analyzeMessageHybrid(options: AnalyzeMessageOptions): Prom
       liveThreatDetected: urlSummary.liveThreatDetected,
       verificationStatusNote,
     },
+  };
+}
+
+function buildHybridScoreBreakdown(params: {
+  L: LocalizedScamCopy;
+  finalScore: number;
+  preStep5Score: number;
+  elevatedUnverifiedUrl: boolean;
+  ruleResult: {
+    signals: RuleSignal[];
+    rawScore: number;
+    floorScore: number;
+    weightedContributions: WeightedSignalContribution[];
+    isConfirmedCriticalScam: boolean;
+    dampeningApplied: number;
+  };
+  geminiResult: GeminiStructuredAssessment | null;
+  fusionMode:
+    | 'critical_max'
+    | 'strong_rule_floor'
+    | 'clean_zero'
+    | 'ai_novel_semantic'
+    | 'hybrid_blend'
+    | 'deterministic_only';
+  urlSummary: UrlAnalysisSummary;
+  benign: BenignContextResult;
+}): ScoreBreakdown {
+  const {
+    L,
+    finalScore,
+    preStep5Score,
+    elevatedUnverifiedUrl,
+    ruleResult,
+    geminiResult,
+    fusionMode,
+    urlSummary,
+    benign,
+  } = params;
+
+  const detectedIndicators: ScoreIndicatorContribution[] = [];
+
+  const mapSignalToCheckLabel = (sig: RuleSignal): string => {
+    switch (sig.category) {
+      case 'credential_theft':
+        return L.scoreTransparency.checks.credential_theft;
+      case 'upi_collect_trap':
+        return L.scoreTransparency.checks.upi_collect_trap;
+      case 'kyc_suspension':
+      case 'fake_support_impersonation':
+        return L.scoreTransparency.checks.kyc_impersonation;
+      case 'malware_apk_remote':
+        return L.scoreTransparency.checks.malware_apk_remote;
+      case 'url_threat':
+        return L.scoreTransparency.checks.url_phishing;
+      case 'coercion_threat':
+      case 'authority_threat':
+        return L.scoreTransparency.checks.coercion_authority;
+      case 'urgency_pressure':
+      case 'vague_unverified':
+        return L.scoreTransparency.checks.urgency_vague;
+      default:
+        return L.scoreTransparency.checks.lure_advance_fee;
+    }
+  };
+
+  for (const item of ruleResult.weightedContributions) {
+    const { signal, factor, contribution, isPrimary } = item;
+    const weightNote = isPrimary
+      ? `Primary signal weight ${signal.weight}`
+      : `Corroborating signal (${signal.weight} × ${factor})`;
+    const floorNote = signal.floorScore ? ` · Min floor ${signal.floorScore}` : '';
+    detectedIndicators.push({
+      id: signal.id,
+      label: mapSignalToCheckLabel(signal),
+      impact: contribution,
+      impactType: 'increase',
+      detail: `${signal.warningMessage} (${weightNote}${floorNote})`,
+      matchedEvidence: signal.matchedTerms.join(', ') || undefined,
+    });
+  }
+
+  if (
+    geminiResult &&
+    (fusionMode === 'ai_novel_semantic' ||
+      (fusionMode === 'hybrid_blend' && ruleResult.signals.length === 0 && finalScore > 0))
+  ) {
+    const aiWeightPercent = fusionMode === 'ai_novel_semantic' ? 75 : 55;
+    detectedIndicators.push({
+      id: 'ai_semantic_detection',
+      label: L.scoreTransparency.checks.urgency_vague,
+      impact: preStep5Score,
+      impactType: 'ai_blend',
+      detail:
+        geminiResult.suspicious_indicators[0] ||
+        `AI semantic analysis scored ${geminiResult.risk_score}/100 (${aiWeightPercent}% fusion weight).`,
+      matchedEvidence: geminiResult.suspicious_keywords.slice(0, 3).join(', ') || undefined,
+    });
+  }
+
+  if (elevatedUnverifiedUrl) {
+    detectedIndicators.push({
+      id: 'unverified_url_floor',
+      label: L.scoreTransparency.checks.url_phishing,
+      impact: 26 - preStep5Score,
+      impactType: 'floor',
+      detail: L.urlNotes.unverified,
+      matchedEvidence: urlSummary.urlsFound[0],
+    });
+  }
+
+  const dampeners: ScoreIndicatorContribution[] = [];
+  if (ruleResult.dampeningApplied > 0) {
+    const contextLabel = benign.matchedContexts
+      .map((ctx) =>
+        ctx === 'academic'
+          ? L.contextNames.academic
+          : ctx === 'bank_notice' || ctx === 'protective_otp'
+            ? L.contextNames.bank
+            : ctx === 'delivery'
+              ? L.contextNames.delivery
+              : L.contextNames.casual
+      )
+      .join(', ');
+    dampeners.push({
+      id: 'benign_context_dampener',
+      label: contextLabel || L.scoreTransparency.labels.dampenersLabel,
+      impact: -ruleResult.dampeningApplied,
+      impactType: 'dampener',
+      detail: L.scoreTransparency.dampenerContext(
+        contextLabel || benign.matchedContexts.join(', '),
+        ruleResult.dampeningApplied
+      ),
+    });
+  }
+
+  const checkPredicates: Array<{
+    id: keyof LocalizedScamCopy['scoreTransparency']['checks'];
+    present: boolean;
+  }> = [
+    {
+      id: 'credential_theft',
+      present: ruleResult.signals.some((s) => s.category === 'credential_theft'),
+    },
+    {
+      id: 'upi_collect_trap',
+      present: ruleResult.signals.some((s) => s.category === 'upi_collect_trap'),
+    },
+    {
+      id: 'kyc_impersonation',
+      present: ruleResult.signals.some(
+        (s) => s.category === 'kyc_suspension' || s.category === 'fake_support_impersonation'
+      ),
+    },
+    {
+      id: 'malware_apk_remote',
+      present: ruleResult.signals.some((s) => s.category === 'malware_apk_remote'),
+    },
+    {
+      id: 'url_phishing',
+      present:
+        ruleResult.signals.some((s) => s.category === 'url_threat') ||
+        urlSummary.hasMaliciousUrl ||
+        urlSummary.hasShortenedUrl ||
+        urlSummary.hasUnverifiedExternalUrl,
+    },
+    {
+      id: 'coercion_authority',
+      present: ruleResult.signals.some(
+        (s) => s.category === 'coercion_threat' || s.category === 'authority_threat'
+      ),
+    },
+    {
+      id: 'lure_advance_fee',
+      present: ruleResult.signals.some((s) =>
+        [
+          'advance_fee_lure',
+          'money_multiplication_lure',
+          'job_scam',
+          'instagram_scam',
+          'whatsapp_scam',
+          'facebook_scam',
+          'telegram_scam',
+          'youtube_scam',
+          'snapchat_scam',
+          'gaming_scam',
+        ].includes(s.category)
+      ),
+    },
+    {
+      id: 'urgency_vague',
+      present:
+        ruleResult.signals.some(
+          (s) => s.category === 'urgency_pressure' || s.category === 'vague_unverified'
+        ) ||
+        (fusionMode === 'ai_novel_semantic' && finalScore > 0),
+    },
+  ];
+
+  const absentIndicators: AbsentIndicatorCheck[] = checkPredicates
+    .filter((c) => !c.present)
+    .map((c) => ({
+      id: c.id,
+      label: L.scoreTransparency.checks[c.id],
+    }));
+
+  const count = detectedIndicators.length;
+  let summary = L.scoreTransparency.summaryZero;
+  if (finalScore === 0) {
+    summary = L.scoreTransparency.summaryZero;
+  } else if (finalScore === 100) {
+    summary = L.scoreTransparency.summaryCriticalMax(Math.max(1, count));
+  } else if (ruleResult.isConfirmedCriticalScam) {
+    summary = L.scoreTransparency.summaryMultiBelowMax(finalScore, Math.max(1, count));
+  } else if (finalScore <= 26 && ruleResult.floorScore === 0) {
+    summary = L.scoreTransparency.summaryMild(finalScore, Math.max(1, count));
+  } else {
+    summary = L.scoreTransparency.summarySingleVector(finalScore, Math.max(1, count));
+  }
+
+  let ruleWeightPercent = 100;
+  let aiWeightPercent = 0;
+  let calculationNote = `Rules Engine: ${ruleResult.rawScore}/100`;
+  if (geminiResult) {
+    if (fusionMode === 'clean_zero') {
+      ruleWeightPercent = 100;
+      aiWeightPercent = 0;
+      calculationNote = `Rules: 0/100 · AI: ${geminiResult.risk_score}/100 · Final: 0/100`;
+    } else if (fusionMode === 'ai_novel_semantic') {
+      ruleWeightPercent = 25;
+      aiWeightPercent = 75;
+      calculationNote = `Rules: ${ruleResult.rawScore}/100 (25%) + AI: ${geminiResult.risk_score}/100 (75%) = ${preStep5Score}/100`;
+    } else {
+      ruleWeightPercent = 45;
+      aiWeightPercent = 55;
+      const floorText =
+        ruleResult.floorScore >= 65 ? ` · Min Floor ${ruleResult.floorScore}` : '';
+      calculationNote = `Rules: ${ruleResult.rawScore}/100 (45%) + AI: ${geminiResult.risk_score}/100 (55%)${floorText}${
+        elevatedUnverifiedUrl ? ' · Unverified URL Min 26' : ''
+      } = ${finalScore}/100`;
+    }
+  } else {
+    calculationNote = `Rules Engine: ${ruleResult.rawScore}/100${
+      ruleResult.dampeningApplied > 0 ? ` (-${ruleResult.dampeningApplied} benign context)` : ''
+    }${elevatedUnverifiedUrl ? ' · Unverified URL Min 26' : ''} = ${finalScore}/100`;
+  }
+
+  return {
+    finalScore,
+    maxPossibleScore: 100,
+    ruleScore: ruleResult.rawScore,
+    aiScore: geminiResult ? geminiResult.risk_score : null,
+    ruleWeightPercent,
+    aiWeightPercent,
+    isMultiVectorCritical: ruleResult.isConfirmedCriticalScam,
+    reachedMaxScore: finalScore === 100,
+    summary,
+    calculationNote,
+    detectedIndicators,
+    dampeners,
+    absentIndicators,
+    labels: L.scoreTransparency.labels,
   };
 }
 

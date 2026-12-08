@@ -55,6 +55,7 @@ import {
 } from '../utils/speechService';
 import { HighlightedThreatText } from '../components/scanner/HighlightedThreatText';
 import { QrCodeScannerPanel } from '../components/scanner/QrCodeScannerPanel';
+import { ScoreBreakdownPanel } from '../components/scanner/ScoreBreakdownPanel';
 import { CyberAuroraBackground } from '../components/scanner/CyberAuroraBackground';
 import { GAMING_SCAM_TYPES, type GamingScamTypeItem } from '../data/gamingScams';
 import cyberShieldLockImg from '../assets/images/cyber_shield_lock_1796048102907.jpg';
@@ -64,6 +65,7 @@ import type {
   LocalizedScanLabels,
   RiskLevel,
   ScamScanResult,
+  ScoreBreakdown,
 } from '../types';
 
 type ToolId = 'message' | 'qr' | 'website' | 'email';
@@ -126,6 +128,7 @@ interface UnifiedCheckResult {
   relatedGuideId?: string;
   detectedLanguage?: DetectedLanguageInfo;
   localizedLabels?: LocalizedScanLabels;
+  scoreBreakdown?: ScoreBreakdown;
   disclaimer: string;
   timestamp: number;
 }
@@ -1172,6 +1175,16 @@ export const ScamCheckerPage: React.FC = () => {
     }
     const safeList = baseSafe;
 
+    const noneWarningStrings = new Set([
+      'No significant scam indicators detected.',
+      'ಯಾವುದೇ ಗಮನಾರ್ಹ ವಂಚನೆ ಸೂಚಕಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+      'कोई महत्वपूर्ण स्कैम संकेत नहीं मिला।',
+    ]);
+    const filteredWarnings =
+      scanRes.riskScore === 0
+        ? []
+        : (scanRes.warningSigns || []).filter((w) => !noneWarningStrings.has(w));
+
     const unified: UnifiedCheckResult = {
       id: scanRes.id,
       toolId,
@@ -1185,10 +1198,10 @@ export const ScamCheckerPage: React.FC = () => {
       category: scanRes.messageCategory || contentType,
       summary: scanRes.explanation,
       whySuspicious:
-        scanRes.warningSigns.length > 0
-          ? scanRes.warningSigns
+        filteredWarnings.length > 0
+          ? filteredWarnings
           : [scanRes.explanation],
-      warningSigns: verdict === 'Safe Indicators' ? [] : scanRes.warningSigns,
+      warningSigns: filteredWarnings,
       safeIndicators: safeList,
       safetySuggestions: scanRes.safetyActions,
       flaggedTokens: scanRes.suspiciousKeywords || [],
@@ -1220,6 +1233,7 @@ export const ScamCheckerPage: React.FC = () => {
       relatedGuideId: scanRes.recommendationDetails?.relatedGuideId,
       detectedLanguage: scanRes.detectedLanguage,
       localizedLabels: scanRes.localizedLabels,
+      scoreBreakdown: scanRes.scoreBreakdown,
       disclaimer: scanRes.disclaimer,
       timestamp: Date.now(),
     };
@@ -1365,6 +1379,7 @@ export const ScamCheckerPage: React.FC = () => {
             relatedGuideId: data.riskScore >= 41 ? 'guide-upi-scams' : undefined,
             detectedLanguage: data.detectedLanguage,
             localizedLabels: data.localizedLabels,
+            scoreBreakdown: data.scoreBreakdown,
             disclaimer: data.disclaimer,
             timestamp: Date.now(),
           });
@@ -1397,8 +1412,11 @@ export const ScamCheckerPage: React.FC = () => {
     const langLine = result.detectedLanguage
       ? `${result.localizedLabels?.detectedLanguage || 'Detected Language'}: ${result.detectedLanguage.name} (${result.detectedLanguage.nativeName})\n`
       : '';
+    const breakdownLine = result.scoreBreakdown
+      ? `\nScore Basis: ${result.scoreBreakdown.summary}`
+      : '';
     const text = `CyberShield ${result.toolLabel}
-${langLine}${verdictText} (${result.localizedLabels?.riskScore || 'Risk Score'}: ${result.riskScore}/100)
+${langLine}${verdictText} (${result.localizedLabels?.riskScore || 'Risk Score'}: ${result.riskScore}/100)${breakdownLine}
 ${result.summary}
 ${result.localizedLabels?.warningSigns || 'Warning Signs'}: ${result.warningSigns.join(' | ') || 'None'}
 ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.safetySuggestions.join(' | ')}`;
@@ -2203,6 +2221,10 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     )}
                   </div>
                 </div>
+
+                {result.scoreBreakdown && (
+                  <ScoreBreakdownPanel breakdown={result.scoreBreakdown} />
+                )}
 
                 {highlightedSourceText && (
                   <HighlightedThreatText

@@ -29,6 +29,7 @@ import { decodeQrFromImageSource, decodeQrFromVideoFrame } from '../../utils/qrD
 import { parseQrPayload, type ParsedQrPayload, type QrFormatType } from '../../utils/qrPayloadParser';
 import { analyzeQrPayload, type QrAnalysisResponse } from '../../services/api';
 import { HighlightedThreatText } from './HighlightedThreatText';
+import { ScoreBreakdownPanel } from './ScoreBreakdownPanel';
 import type { ScamScanResult } from '../../types';
 
 interface QrCodeScannerPanelProps {
@@ -253,6 +254,7 @@ export const QrCodeScannerPanel: React.FC<QrCodeScannerPanelProps> = ({
             : undefined,
           disclaimer: res.disclaimer,
           detectedLanguage: res.detectedLanguage,
+          scoreBreakdown: res.scoreBreakdown,
           urlSummary:
             res.urlDetails.length > 0
               ? {
@@ -835,6 +837,11 @@ export const QrCodeScannerPanel: React.FC<QrCodeScannerPanelProps> = ({
               )}
             </div>
           </div>
+
+          {/* Score Transparency Breakdown */}
+          {analysis.scoreBreakdown && (
+            <ScoreBreakdownPanel breakdown={analysis.scoreBreakdown} compact />
+          )}
 
           {/* Redirect & Link Inspection Breakdown */}
           {analysis.urlDetails.length > 0 && (

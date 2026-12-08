@@ -1,4 +1,4 @@
-import type { DetectedLanguageInfo, ScamScanResult } from '../types';
+import type { DetectedLanguageInfo, ScamScanResult, ScoreBreakdown } from '../types';
 
 export interface ScanRequest {
   content: string;
@@ -71,6 +71,7 @@ export async function analyzeScamContent(request: ScanRequest): Promise<ScamScan
     engineNote: data.engineNote,
     detectedLanguage: data.detectedLanguage,
     localizedLabels: data.localizedLabels,
+    scoreBreakdown: data.scoreBreakdown,
     urlSummary: data.urlSummary,
   };
 }
@@ -245,6 +246,7 @@ export interface QrAnalysisResponse {
   flaggedTokens: string[];
   relatedGuideId?: string;
   detectedLanguage?: DetectedLanguageInfo;
+  scoreBreakdown?: ScoreBreakdown;
   disclaimer: string;
 }
 

@@ -139,6 +139,34 @@ export interface LocalizedScamCopy {
     uncertain: string[];
     low: string[];
   };
+  scoreTransparency: {
+    labels: {
+      title: string;
+      whyThisScore: string;
+      increasingIndicators: string;
+      absentIndicators: string;
+      dampenersLabel: string;
+      calculationLabel: string;
+      noIncreasingIndicators: string;
+      noneAbsent: string;
+    };
+    checks: {
+      credential_theft: string;
+      upi_collect_trap: string;
+      kyc_impersonation: string;
+      malware_apk_remote: string;
+      url_phishing: string;
+      coercion_authority: string;
+      lure_advance_fee: string;
+      urgency_vague: string;
+    };
+    summaryZero: string;
+    summaryMild: (score: number, count: number) => string;
+    summarySingleVector: (score: number, count: number) => string;
+    summaryMultiBelowMax: (score: number, count: number) => string;
+    summaryCriticalMax: (count: number) => string;
+    dampenerContext: (contexts: string, pts: number) => string;
+  };
   disclaimer: string;
   engineGemini: string;
   engineLocal: string;
@@ -343,6 +371,40 @@ export function getLocalizedScamCopy(langCode: string): LocalizedScamCopy {
           'Never share OTPs, PINs, or passwords with anyone.',
         ],
       },
+      scoreTransparency: {
+        labels: {
+          title: 'Score Transparency & Breakdown',
+          whyThisScore: 'Why It Received This Score',
+          increasingIndicators: 'Indicators That Increased Score',
+          absentIndicators: 'Checked Indicators Not Detected',
+          dampenersLabel: 'Safe Context Dampeners',
+          calculationLabel: 'Scoring Calculation',
+          noIncreasingIndicators: 'No risk-increasing scam indicators were triggered.',
+          noneAbsent: 'All monitored threat categories were triggered.',
+        },
+        checks: {
+          credential_theft: 'OTP / PIN / Password Solicitation',
+          upi_collect_trap: 'UPI Collect / Pay-to-Receive Trap',
+          kyc_impersonation: 'Fake KYC / Bank or Support Impersonation',
+          malware_apk_remote: 'Malicious APK / Remote Screen-Sharing App',
+          url_phishing: 'Phishing Link / Spoofed Domain / Live Threat',
+          coercion_authority: 'Coercion / Account Deletion / Authority Threat',
+          lure_advance_fee: 'Lottery / Fake Job / Money-Doubling / Social Lure',
+          urgency_vague: 'High-Pressure Urgency / Unverified Demand',
+        },
+        summaryZero:
+          'Scored 0/100 because zero scam or phishing indicators fired across all 8 threat checks.',
+        summaryMild: (score, count) =>
+          `Scored ${score}/100 based on ${count} minor or unverified indicator(s); stronger fraud vectors were absent.`,
+        summarySingleVector: (score, count) =>
+          `Scored ${score}/100 from ${count} detected threat indicator(s). Single-vector threats are capped below 100/100 unless multiple independent fraud vectors corroborate.`,
+        summaryMultiBelowMax: (score, count) =>
+          `Scored ${score}/100 from ${count} corroborated threat indicators; combined weights remained below 100/100.`,
+        summaryCriticalMax: (count) =>
+          `Reached 100/100 genuinely because ${count} independent multi-vector critical threat signals combined to the maximum risk ceiling.`,
+        dampenerContext: (contexts, pts) =>
+          `Safe context (${contexts}) reduced non-critical score by ${pts} pts.`,
+      },
       disclaimer:
         'Evidence-based advisory check only. CyberShield never claims a message is definitely safe or fraudulent without verifiable proof.',
       engineGemini: 'Analyzed with CyberShield Multilingual Hybrid Engine (Rules + URL Inspector + Gemini 4 AI).',
@@ -499,6 +561,40 @@ export function getLocalizedScamCopy(langCode: string): LocalizedScamCopy {
           'ಸಾಮಾನ್ಯ ಸಂದೇಶದಲ್ಲೂ OTP ಅಥವಾ PIN ಅನ್ನು ಯಾರೊಂದಿಗೂ ಹಂಚಿಕೊಳ್ಳಬೇಡಿ.',
         ],
       },
+      scoreTransparency: {
+        labels: {
+          title: 'ಅಂಕದ ವಿವರಣೆ ಮತ್ತು ವಿಶ್ಲೇಷಣೆ',
+          whyThisScore: 'ಈ ಅಂಕ ಬಂದ ಕಾರಣ',
+          increasingIndicators: 'ಅಂಕ ಹೆಚ್ಚಿಸಿದ ಸೂಚಕಗಳು',
+          absentIndicators: 'ಪರಿಶೀಲಿಸಿದರೂ ಕಂಡುಬರದ ಸೂಚಕಗಳು',
+          dampenersLabel: 'ಸುರಕ್ಷಿತ ಸಂದರ್ಭದ ತಗ್ಗಿಸುವಿಕೆ',
+          calculationLabel: 'ಅಂಕ ಗಣನೆ ವಿಧಾನ',
+          noIncreasingIndicators: 'ಅಪಾಯ ಹೆಚ್ಚಿಸುವ ಯಾವುದೇ ವಂಚನೆ ಸೂಚಕಗಳು ಪತ್ತೆಯಾಗಿಲ್ಲ.',
+          noneAbsent: 'ಪರಿಶೀಲಿಸಿದ ಎಲ್ಲಾ ಬೆದರಿಕೆ ವರ್ಗಗಳೂ ಪತ್ತೆಯಾಗಿವೆ.',
+        },
+        checks: {
+          credential_theft: 'OTP / PIN / ಪಾಸ್‌ವರ್ಡ್ ಬೇಡಿಕೆ',
+          upi_collect_trap: 'UPI ಕಲೆಕ್ಟ್ / ಹಣ ಪಡೆಯಲು ಪಾವತಿ ಬಲೆ',
+          kyc_impersonation: 'ನಕಲಿ KYC / ಬ್ಯಾಂಕ್ ಸೋಗು',
+          malware_apk_remote: 'ಅಪಾಯಕಾರಿ APK / ರಿಮೋಟ್ ಆ್ಯಪ್',
+          url_phishing: 'ಫಿಶಿಂಗ್ ಲಿಂಕ್ / ನಕಲಿ ಡೊಮೇನ್',
+          coercion_authority: 'ಬೆದರಿಕೆ / ಖಾತೆ ರದ್ದು / ಪೊಲೀಸ್ ಸೋಗು',
+          lure_advance_fee: 'ಲಾಟರಿ / ನಕಲಿ ಉದ್ಯೋಗ / ಹಣ ದುಪ್ಪಟ್ಟು ಆಮಿಷ',
+          urgency_vague: 'ತುರ್ತು ಒತ್ತಡ / ಅಸ್ಪಷ್ಟ ಆಮಿಷ',
+        },
+        summaryZero:
+          'ಎಲ್ಲಾ 8 ಬೆದರಿಕೆ ತಪಾಸಣೆಗಳಲ್ಲಿ ಯಾವುದೇ ವಂಚನೆ ಸೂಚಕ ಕಂಡುಬರದ ಕಾರಣ ಅಂಕ 0/100 ಆಗಿದೆ.',
+        summaryMild: (score, count) =>
+          `${count} ಸಣ್ಣ ಅಥವಾ ಪರಿಶೀಲಿಸದ ಸೂಚಕ(ಗಳಿಂದ) ${score}/100 ಅಂಕ ಬಂದಿದೆ; ಪ್ರಬಲ ವಂಚನೆ ಲಕ್ಷಣಗಳು ಕಂಡುಬಂದಿಲ್ಲ.`,
+        summarySingleVector: (score, count) =>
+          `ಪತ್ತೆಯಾದ ${count} ವಂಚನೆ ಸೂಚಕ(ಗಳಿಂದ) ${score}/100 ಅಂಕ ಬಂದಿದೆ. ಹಲವು ಸ್ವತಂತ್ರ ವಂಚನೆ ಲಕ್ಷಣಗಳು ಒಟ್ಟಿಗೆ ಸೇರದ ಹೊರತು ಏಕ-ವಿಧದ ಬೆದರಿಕೆಗಳು 100/100 ತಲುಪುವುದಿಲ್ಲ.`,
+        summaryMultiBelowMax: (score, count) =>
+          `${count} ದೃಢೀಕೃತ ಬೆದರಿಕೆ ಸೂಚಕಗಳಿಂದ ${score}/100 ಅಂಕ ಬಂದಿದೆ; ಒಟ್ಟು ತೂಕ 100/100 ಕ್ಕಿಂತ ಕಡಿಮೆಯಿದೆ.`,
+        summaryCriticalMax: (count) =>
+          `${count} ಬಹು-ವಿಧದ ತೀವ್ರ ವಂಚನೆ ಸೂಚಕಗಳು ಒಟ್ಟಾಗಿ ಗರಿಷ್ಠ ಮಿತಿಯನ್ನು ತಲುಪಿದ್ದರಿಂದ ನಿಜವಾಗಿ 100/100 ಅಂಕ ಬಂದಿದೆ.`,
+        dampenerContext: (contexts, pts) =>
+          `ಸುರಕ್ಷಿತ ಸಂದರ್ಭ (${contexts}) ಅಂಕವನ್ನು ${pts} ಅಂಕಗಳಷ್ಟು ಕಡಿಮೆ ಮಾಡಿದೆ.`,
+      },
       disclaimer:
         'ಸಲಹಾತ್ಮಕ ಹೈಬ್ರಿಡ್ ಮೌಲ್ಯಮಾಪನ. ಸಾಕಷ್ಟು ಪುರಾವೆಯಿಲ್ಲದೆ ಯಾವುದೇ ಸಂದೇಶವನ್ನು ಖಚಿತವಾಗಿ ಸುರಕ್ಷಿತ ಅಥವಾ ವಂಚನೆ ಎಂದು ತೀರ್ಮಾನಿಸಲಾಗುವುದಿಲ್ಲ.',
       engineGemini: 'CyberShield ಬಹುಭಾಷಾ ಹೈಬ್ರಿಡ್ ಎಂಜಿನ್ (ನಿಯಮಗಳು + URL ತಪಾಸಣೆ + Gemini 4 AI) ಮೂಲಕ ವಿಶ್ಲೇಷಿಸಲಾಗಿದೆ.',
@@ -654,6 +750,40 @@ export function getLocalizedScamCopy(langCode: string): LocalizedScamCopy {
           'तत्काल स्कैम का संकेत नहीं है, फिर भी अप्रत्याशित अनुरोधों की आधिकारिक ऐप में पुष्टि करें।',
           'सामान्य दिखने वाले संदेशों के लिए भी अपना OTP या PIN किसी से साझा न करें।',
         ],
+      },
+      scoreTransparency: {
+        labels: {
+          title: 'स्कोर पारदर्शिता और विश्लेषण',
+          whyThisScore: 'यह स्कोर क्यों मिला',
+          increasingIndicators: 'स्कोर बढ़ाने वाले संकेत',
+          absentIndicators: 'जांचे गए अनुपस्थित संकेत',
+          dampenersLabel: 'सुरक्षित संदर्भ समायोजन',
+          calculationLabel: 'स्कोर गणना आधार',
+          noIncreasingIndicators: 'जोखिम बढ़ाने वाला कोई स्कैम संकेत नहीं मिला।',
+          noneAbsent: 'सभी निगरानी श्रेणियों के संकेत पाए गए।',
+        },
+        checks: {
+          credential_theft: 'OTP / PIN / पासवर्ड की मांग',
+          upi_collect_trap: 'UPI कलेक्ट / पैसे पाने हेतु भुगतान जाल',
+          kyc_impersonation: 'नकली KYC / बैंक या ब्रांड प्रतिरूपण',
+          malware_apk_remote: 'खतरनाक APK / रिमोट एक्सेस ऐप',
+          url_phishing: 'फ़िशिंग लिंक / नकली डोमेन / लाइव खतरा',
+          coercion_authority: 'दबाव / खाता हटाने / पुलिस की धमकी',
+          lure_advance_fee: 'लॉटरी / नकली नौकरी / पैसे दोगुने का झांसा',
+          urgency_vague: 'तत्काल दबाव / अस्पष्ट लालच',
+        },
+        summaryZero:
+          'सभी 8 खतरा जांचों में कोई स्कैम संकेत न मिलने के कारण स्कोर 0/100 है।',
+        summaryMild: (score, count) =>
+          `${count} मामूली या असत्यापित संकेत के कारण स्कोर ${score}/100 है; कोई बड़ा धोखाधड़ी पैटर्न नहीं मिला।`,
+        summarySingleVector: (score, count) =>
+          `पहचाने गए ${count} खतरा संकेत(ओं) से स्कोर ${score}/100 बना। जब तक एक से अधिक स्वतंत्र धोखाधड़ी पैटर्न न मिलें, एकल-स्रोत चेतावनी 100/100 से नीचे रहती है।`,
+        summaryMultiBelowMax: (score, count) =>
+          `${count} पुष्ट खतरा संकेतों से स्कोर ${score}/100 है; संयुक्त भार 100/100 से कम रहा।`,
+        summaryCriticalMax: (count) =>
+          `${count} स्वतंत्र गंभीर बहु-स्तरीय संकेतों के अधिकतम सीमा तक जुड़ने से वास्तविक स्कोर 100/100 पहुंचा।`,
+        dampenerContext: (contexts, pts) =>
+          `सुरक्षित संदर्भ (${contexts}) ने गैर-गंभीर स्कोर को ${pts} अंक कम किया।`,
       },
       disclaimer:
         'सलाहकार मूल्यांकन। पर्याप्त प्रमाण के बिना CyberShield किसी भी संदेश को निश्चित रूप से सुरक्षित या धोखाधड़ी नहीं मानता।',
