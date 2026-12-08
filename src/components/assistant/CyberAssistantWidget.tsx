@@ -361,8 +361,8 @@ export const CyberAssistantWidget: React.FC = () => {
       setError('Please upload a PNG, JPG, or WEBP screenshot image.');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Image is larger than 5 MB. Please upload a smaller screenshot.');
+    if (file.size > 3.5 * 1024 * 1024) {
+      setError('Image is larger than 3.5 MB. Please upload a smaller screenshot.');
       return;
     }
     const reader = new FileReader();
