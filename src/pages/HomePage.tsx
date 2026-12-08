@@ -951,7 +951,8 @@ const CyberHero3DScene: React.FC<{
 };
 
 export const HomePage: React.FC = () => {
-  const { setCurrentPage, t } = useApp();
+  const { setCurrentPage, user, t } = useApp();
+  const isAuthenticated = Boolean(user && user.uid && user.uid !== 'local-user-guest');
   const pointerRef = useRef({ x: 0, y: 0, active: false });
 
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
@@ -1000,18 +1001,43 @@ export const HomePage: React.FC = () => {
         </div>
       </header>
 
-      {/* Left-Side Clean Glass Panel with Only 3D Login & Sign-Up Buttons */}
+      {/* Left-Side Clean Glass Panel */}
       <div className="relative z-10 max-w-7xl mx-auto w-full px-5 sm:px-8 lg:px-12 py-12 flex-1 flex items-center">
         <div className="w-full max-w-sm animate-fadeIn">
-          <div className="rounded-3xl p-6 sm:p-7 bg-gradient-to-br from-[#0A173B]/86 via-[#06102A]/90 to-[#140B38]/88 border border-sky-300/28 shadow-[inset_0_1px_0_rgba(186,230,253,0.3),0_28px_80px_rgba(2,4,18,0.88),0_0_48px_rgba(59,130,246,0.22)] flex flex-col gap-4">
-            <button
-              type="button"
-              onClick={() => go('login')}
-              className="group relative w-full inline-flex items-center justify-center gap-3 px-6 py-4 rounded-2xl text-base font-bold text-white bg-gradient-to-b from-[#38BDF8] via-[#0284C7] to-[#1D4ED8] border border-cyan-200/65 shadow-[0_6px_0_#1E3A8A,0_14px_30px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.5)] hover:from-[#67E8F9] hover:via-[#0EA5E9] hover:to-[#2563EB] hover:-translate-y-0.5 hover:shadow-[0_8px_0_#1E3A8A,0_18px_38px_rgba(34,211,238,0.58)] active:translate-y-1 active:shadow-[0_2px_0_#1E3A8A] transition-all duration-150 cursor-pointer whitespace-nowrap"
-            >
-              <LogIn className="w-5 h-5 text-cyan-100" />
-              <span>{t.nav.login}</span>
-            </button>
+          <div className="rounded-3xl p-6 sm:p-7 bg-gradient-to-br from-[#0A173B]/86 via-[#06102A]/90 to-[#140B38]/88 border border-sky-300/28 shadow-[inset_0_1px_0_rgba(186,230,253,0.3),0_28px_80px_rgba(2,4,18,0.88),0_0_48px_rgba(59,130,246,0.22)] flex flex-col items-center gap-4">
+            {isAuthenticated ? (
+              <div className="relative group inline-flex items-center justify-center">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-x-6 -inset-y-2.5 bg-gradient-to-r from-[#22D3EE]/40 via-[#0284C7]/45 to-[#1D4ED8]/40 blur-xl opacity-85 group-hover:opacity-100 transition-opacity duration-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => go('scanner')}
+                  style={{ fontFamily: "'Syne', sans-serif" }}
+                  className="relative inline-flex items-center justify-center gap-2.5 bg-transparent border-0 shadow-none p-0 text-2xl sm:text-3xl font-extrabold tracking-wide text-white drop-shadow-[0_0_18px_rgba(34,211,238,0.85)] group-hover:text-cyan-100 group-hover:drop-shadow-[0_0_26px_rgba(56,189,248,1)] group-hover:-translate-y-0.5 transition-all duration-200 cursor-pointer whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  <span className="bg-gradient-to-b from-white via-cyan-100 to-sky-300 bg-clip-text text-transparent">
+                    Start
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block text-cyan-300 transition-transform duration-200 group-hover:translate-x-1.5"
+                  >
+                    →
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => go('login')}
+                className="group relative w-full inline-flex items-center justify-center gap-3 px-6 py-4 rounded-2xl text-base font-bold text-white bg-gradient-to-b from-[#38BDF8] via-[#0284C7] to-[#1D4ED8] border border-cyan-200/65 shadow-[0_6px_0_#1E3A8A,0_14px_30px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.5)] hover:from-[#67E8F9] hover:via-[#0EA5E9] hover:to-[#2563EB] hover:-translate-y-0.5 hover:shadow-[0_8px_0_#1E3A8A,0_18px_38px_rgba(34,211,238,0.58)] active:translate-y-1 active:shadow-[0_2px_0_#1E3A8A] transition-all duration-150 cursor-pointer whitespace-nowrap"
+              >
+                <LogIn className="w-5 h-5 text-cyan-100" />
+                <span>{t.nav.login}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

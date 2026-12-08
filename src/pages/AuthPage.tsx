@@ -12,17 +12,24 @@ import {
   Lock,
   Mail,
   Phone,
+  RefreshCw,
   Shield,
+  ShieldCheck,
   User,
 } from 'lucide-react';
+import { signOut } from 'firebase/auth';
+import { useApp } from '../context/AppContext';
 import {
+  auth,
+  applyAuthPersistence,
   createUserWithEmailAndPassword,
+  getOrCreateUserProfile,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithGooglePopup,
   updateProfile,
-} from 'firebase/auth';
-import { useApp } from '../context/AppContext';
-import { auth } from '../services/firebase';
+} from '../services/firebase';
 
 const REMEMBER_EMAIL_KEY = 'cybershield_remembered_email';
 const LOCAL_ACCOUNTS_KEY = 'cybershield_local_accounts';
@@ -891,17 +898,84 @@ interface AuthPageProps {
   initialMode?: 'login' | 'signup';
 }
 
+const GoogleLogoIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.18 7.21 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.03 14.04c-.25-.74-.39-1.53-.39-2.34s.14-1.6.39-2.34V6.22H1.03C.37 7.53 0 9.01 0 11.7s.37 4.17 1.03 5.48l4-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.82 1.03 6.22l4 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
+    />
+  </svg>
+);
+
+function mapFirebaseAuthError(err: any, fallbackMessage: string): string {
+  const code = String(err?.code || '');
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in popup was closed before completing. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the sign-in popup. Please allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized in Firebase Authentication Settings. Add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled in Firebase Authentication yet. Enable it in Firebase Console -> Authentication -> Sign-in method, or use Continue with Google.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Please switch to Login or use Continue with Google.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Please choose at least 8 characters with letters and numbers.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts detected. Please wait a moment before trying again.';
+    case 'auth/network-request-failed':
+      return 'Network error while connecting to authentication servers. Please check your connection.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    default:
+      return err?.message || fallbackMessage;
+  }
+}
+
 export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => {
-  const { isFirebase, loginUser, setCurrentPage, setFirebaseModalOpen, t } = useApp();
+  const { isFirebase, loginUser, setCurrentPage, t } = useApp();
 
-  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot' | 'verify'>(initialMode);
+  const [emailSelected, setEmailSelected] = useState<boolean>(false);
 
-  // Sync mode whenever user clicks separate Login vs Sign Up routes
+  // Sync mode whenever user navigates directly to login vs signup routes
   useEffect(() => {
     setMode(initialMode);
     setError(null);
     setSuccessMsg(null);
   }, [initialMode]);
+
+  // If user is mid-email-verification in Firebase Auth, surface verification panel
+  useEffect(() => {
+    if (isFirebase && auth?.currentUser && !auth.currentUser.emailVerified) {
+      const isPasswordAccount = auth.currentUser.providerData.some(
+        (p) => p.providerId === 'password'
+      );
+      if (isPasswordAccount) {
+        setPendingVerifyEmail(auth.currentUser.email || '');
+        setMode('verify');
+        setEmailSelected(true);
+      }
+    }
+  }, [isFirebase]);
 
   const [email, setEmail] = useState<string>(() => {
     try {
@@ -911,24 +985,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   });
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem(REMEMBER_EMAIL_KEY));
-    } catch {
-      return true;
-    }
-  });
+  const [rememberMe, setRememberMe] = useState<boolean>(true);
 
   // Sign-Up fields
   const [fullName, setFullName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
+  // Pending email verification details
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
+  const [pendingSignUpProfile, setPendingSignUpProfile] = useState<{
+    displayName?: string;
+    phoneNumber?: string;
+  }>({});
+
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [celebrateSignal, setCelebrateSignal] = useState(0);
 
   const pointerRef = useRef({ x: 0, y: 0, active: false });
@@ -985,6 +1061,82 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
     }
   };
 
+  const handleGoogleAuth = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    setIsGoogleLoading(true);
+    try {
+      const profile = await signInWithGooglePopup(true);
+      persistRememberedEmail(profile.email);
+      loginUser(profile);
+      setCelebrateSignal((s) => s + 1);
+      setCurrentPage('home');
+    } catch (err: any) {
+      setError(mapFirebaseAuthError(err, 'Unable to sign in with Google. Please try again.'));
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!auth?.currentUser) return;
+    setError(null);
+    setSuccessMsg(null);
+    setIsLoading(true);
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setSuccessMsg(
+        `A fresh verification link has been sent to ${auth.currentUser.email || pendingVerifyEmail}.`
+      );
+    } catch (err: any) {
+      setError(
+        mapFirebaseAuthError(err, 'Unable to resend verification email. Please wait and retry.')
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCheckVerificationStatus = async () => {
+    if (!auth?.currentUser) return;
+    setError(null);
+    setSuccessMsg(null);
+    setIsLoading(true);
+    try {
+      await auth.currentUser.reload();
+      if (!auth.currentUser.emailVerified) {
+        setError(
+          'Your email is not verified yet. Please click the verification link in your inbox (or spam folder), then tap Continue.'
+        );
+        return;
+      }
+      const profile = await getOrCreateUserProfile(auth.currentUser, {
+        displayName: pendingSignUpProfile.displayName || auth.currentUser.displayName || undefined,
+        phoneNumber: pendingSignUpProfile.phoneNumber,
+        authProvider: 'password',
+      });
+      persistRememberedEmail(profile.email);
+      loginUser(profile);
+      setCelebrateSignal((s) => s + 1);
+      setCurrentPage('home');
+    } catch (err: any) {
+      setError(mapFirebaseAuthError(err, 'Unable to verify status right now. Please try again.'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSwitchVerificationAccount = async () => {
+    if (auth) {
+      await signOut(auth).catch(() => {});
+    }
+    setError(null);
+    setSuccessMsg(null);
+    setPendingVerifyEmail('');
+    setMode('login');
+    setEmailSelected(true);
+  };
+
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -1003,13 +1155,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           `Password reset link sent to ${email.trim()}. Please check your inbox.`
         );
       } else {
-        setSuccessMsg(
-          `If an account exists for ${email.trim()}, password reset instructions have been prepared.`
-        );
+        setError('Password reset requires live Firebase Authentication.');
       }
       setCelebrateSignal((s) => s + 1);
     } catch (err: any) {
-      setError(err?.message || 'Unable to send password reset email. Please try again.');
+      setError(
+        mapFirebaseAuthError(err, 'Unable to send password reset email. Please try again.')
+      );
     } finally {
       setIsLoading(false);
     }
@@ -1069,30 +1221,59 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
     try {
       if (isFirebase && auth) {
+        await applyAuthPersistence(true);
+
         if (mode === 'login') {
-          const userCredential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
-          persistRememberedEmail(trimmedEmail);
-          loginUser({
-            uid: userCredential.user.uid,
-            email: userCredential.user.email || trimmedEmail,
-            displayName:
-              userCredential.user.displayName ||
-              trimmedEmail.split('@')[0] ||
-              'Cyber Guardian',
-            createdAt: Date.now(),
-            stats: {
-              totalQuizzesAttempted: 0,
-              totalQuestionsAnswered: 0,
-              correctAnswers: 0,
-              accuracyPercentage: 0,
-              scamsScanned: 0,
-              threatReadinessLevel: 'Cyber Recruit (Level 1)',
-            },
-            weakTopics: [],
-            strongTopics: [],
+          let userCredential;
+          try {
+            userCredential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+          } catch (loginErr: any) {
+            // Preserve pre-existing local accounts by migrating exact credential match into Firebase Auth
+            const legacyCode = String(loginErr?.code || '');
+            if (legacyCode === 'auth/user-not-found' || legacyCode === 'auth/invalid-credential') {
+              const legacyMatch = readLocalAccounts().find(
+                (acc) =>
+                  acc.email.toLowerCase() === trimmedEmail.toLowerCase() &&
+                  acc.password === password
+              );
+              if (legacyMatch) {
+                userCredential = await createUserWithEmailAndPassword(
+                  auth,
+                  trimmedEmail,
+                  password
+                );
+                await updateProfile(userCredential.user, {
+                  displayName: legacyMatch.fullName,
+                }).catch(() => {});
+                setPendingSignUpProfile({
+                  displayName: legacyMatch.fullName,
+                  phoneNumber: legacyMatch.mobile,
+                });
+              } else {
+                throw loginErr;
+              }
+            } else {
+              throw loginErr;
+            }
+          }
+
+          if (!userCredential.user.emailVerified) {
+            await sendEmailVerification(userCredential.user).catch(() => {});
+            setPendingVerifyEmail(userCredential.user.email || trimmedEmail);
+            setMode('verify');
+            setSuccessMsg(
+              `Verification link sent to ${userCredential.user.email || trimmedEmail}. Please verify your email before continuing.`
+            );
+            return;
+          }
+
+          const profile = await getOrCreateUserProfile(userCredential.user, {
+            authProvider: 'password',
           });
+          persistRememberedEmail(trimmedEmail);
+          loginUser(profile);
           setCelebrateSignal((s) => s + 1);
-          setCurrentPage('dashboard');
+          setCurrentPage('home');
         } else {
           const userCredential = await createUserWithEmailAndPassword(
             auth,
@@ -1102,25 +1283,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
           await updateProfile(userCredential.user, { displayName: fullName.trim() }).catch(
             () => {}
           );
-          persistRememberedEmail(trimmedEmail);
-          loginUser({
-            uid: userCredential.user.uid,
-            email: userCredential.user.email || trimmedEmail,
+          await sendEmailVerification(userCredential.user).catch(() => {});
+          setPendingSignUpProfile({
             displayName: fullName.trim(),
-            createdAt: Date.now(),
-            stats: {
-              totalQuizzesAttempted: 0,
-              totalQuestionsAnswered: 0,
-              correctAnswers: 0,
-              accuracyPercentage: 0,
-              scamsScanned: 0,
-              threatReadinessLevel: 'Cyber Recruit (Level 1)',
-            },
-            weakTopics: [],
-            strongTopics: [],
+            phoneNumber: phoneNumber.trim(),
           });
+          setPendingVerifyEmail(userCredential.user.email || trimmedEmail);
+          persistRememberedEmail(trimmedEmail);
+          setMode('verify');
+          setSuccessMsg(
+            `Account created! We sent a verification link to ${trimmedEmail}. Please verify your email to access your dashboard.`
+          );
           setCelebrateSignal((s) => s + 1);
-          setCurrentPage('dashboard');
         }
       } else {
         const accounts = readLocalAccounts();
@@ -1131,7 +1305,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         if (mode === 'signup') {
           if (existingIndex !== -1) {
             setError('An account with this email already exists. Please log in instead.');
-            setIsLoading(false);
             return;
           }
           const newAccount: LocalAccountRecord = {
@@ -1160,91 +1333,53 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             strongTopics: [],
           });
           setCelebrateSignal((s) => s + 1);
-          setCurrentPage('dashboard');
+          setCurrentPage('home');
         } else {
-          if (existingIndex !== -1) {
-            const existing = accounts[existingIndex];
-            if (existing.password !== password) {
-              setError('Incorrect password for this email. Please try again.');
-              setIsLoading(false);
-              return;
-            }
-            persistRememberedEmail(trimmedEmail);
-            loginUser({
-              uid: `local-${existing.createdAt}`,
-              email: existing.email,
-              displayName: existing.fullName,
-              createdAt: existing.createdAt,
-              stats: {
-                totalQuizzesAttempted: 0,
-                totalQuestionsAnswered: 0,
-                correctAnswers: 0,
-                accuracyPercentage: 0,
-                scamsScanned: 0,
-                threatReadinessLevel: 'Cyber Recruit (Level 1)',
-              },
-              weakTopics: [],
-              strongTopics: [],
-            });
-          } else {
-            persistRememberedEmail(trimmedEmail);
-            loginUser({
-              uid: `local-${Date.now()}`,
-              email: trimmedEmail,
-              displayName: trimmedEmail.split('@')[0] || 'Cyber Defender',
-              createdAt: Date.now(),
-              stats: {
-                totalQuizzesAttempted: 0,
-                totalQuestionsAnswered: 0,
-                correctAnswers: 0,
-                accuracyPercentage: 0,
-                scamsScanned: 0,
-                threatReadinessLevel: 'Cyber Recruit (Level 1)',
-              },
-              weakTopics: [],
-              strongTopics: [],
-            });
+          if (existingIndex === -1) {
+            setError('No account found for this email. Please sign up first.');
+            return;
           }
+          const existing = accounts[existingIndex];
+          if (existing.password !== password) {
+            setError('Incorrect password for this email. Please try again.');
+            return;
+          }
+          persistRememberedEmail(trimmedEmail);
+          loginUser({
+            uid: `local-${existing.createdAt}`,
+            email: existing.email,
+            displayName: existing.fullName,
+            createdAt: existing.createdAt,
+            stats: {
+              totalQuizzesAttempted: 0,
+              totalQuestionsAnswered: 0,
+              correctAnswers: 0,
+              accuracyPercentage: 0,
+              scamsScanned: 0,
+              threatReadinessLevel: 'Cyber Recruit (Level 1)',
+            },
+            weakTopics: [],
+            strongTopics: [],
+          });
           setCelebrateSignal((s) => s + 1);
-          setCurrentPage('dashboard');
+          setCurrentPage('home');
         }
       }
     } catch (err: any) {
-      setError(err?.message || t.auth.errAuthFailed);
+      setError(mapFirebaseAuthError(err, t.auth.errAuthFailed));
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleStartLocalSession = () => {
-    loginUser({
-      uid: `local-${Date.now()}`,
-      email: email.trim() || 'cadet@cybershield.local',
-      displayName:
-        fullName.trim() ||
-        (email.trim() ? email.trim().split('@')[0] : t.dashboard.defaultUser),
-      createdAt: Date.now(),
-      stats: {
-        totalQuizzesAttempted: 1,
-        totalQuestionsAnswered: 5,
-        correctAnswers: 4,
-        accuracyPercentage: 80,
-        scamsScanned: 1,
-        threatReadinessLevel: 'Vigilant Defender (Level 2)',
-      },
-      weakTopics: ['Banking & UPI Scams'],
-      strongTopics: ['Phishing & Email Fraud'],
-    });
-    setCurrentPage('dashboard');
-  };
-
   const strengthMeta = getStrengthMeta();
+  const isFormBusy = isLoading || isGoogleLoading;
 
   return (
     <section
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
-      className="relative min-h-screen w-full overflow-hidden bg-[#020614] text-slate-100 cyber-dark flex items-center justify-center px-4 sm:px-6 pt-24 pb-16"
+      className="relative min-h-screen w-full overflow-hidden bg-[#020614] text-slate-100 cyber-dark flex items-center justify-center px-4 sm:px-6 pt-24 pb-12"
     >
       {/* Fixed Top-Left CyberShield Logo & Name */}
       <button
@@ -1266,7 +1401,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
         </span>
       </button>
 
-      {/* Top-Right Subtle Return to Homepage */}
+      {/* Top-Right Return to Homepage */}
       <button
         type="button"
         onClick={() => {
@@ -1284,27 +1419,31 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
       {/* Center Glassmorphism Card */}
       <div className="relative z-10 w-full max-w-md sm:max-w-lg animate-fadeIn">
-        <div className="rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0B193D]/80 via-[#06102B]/86 to-[#120B33]/84 border border-sky-300/25 shadow-[inset_0_1px_0_rgba(186,230,253,0.28),0_32px_88px_rgba(1,3,12,0.9),0_0_52px_rgba(59,130,246,0.2)] space-y-6">
+        <div className="rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-[#0B193D]/80 via-[#06102B]/86 to-[#120B33]/84 border border-sky-300/25 shadow-[inset_0_1px_0_rgba(186,230,253,0.28),0_32px_88px_rgba(1,3,12,0.9),0_0_52px_rgba(59,130,246,0.2)] space-y-5">
           {/* Heading */}
           <div className="space-y-1.5 text-center">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-              {mode === 'login'
-                ? 'Welcome Back'
-                : mode === 'signup'
-                  ? 'Create Your Account'
-                  : 'Reset Password'}
+              {mode === 'verify'
+                ? 'Verify Your Email'
+                : mode === 'forgot'
+                  ? 'Reset Password'
+                  : mode === 'signup'
+                    ? 'Create Your Account'
+                    : 'Welcome Back'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-300">
-              {mode === 'login'
-                ? 'Sign in to access your CyberShield dashboard and threat history.'
-                : mode === 'signup'
-                  ? 'Enter your details below to join CyberShield.'
-                  : 'Enter your registered email to receive recovery instructions.'}
+              {mode === 'verify'
+                ? 'Complete email verification to activate your CyberShield account.'
+                : mode === 'forgot'
+                  ? 'Enter your registered email to receive recovery instructions.'
+                  : mode === 'signup'
+                    ? 'Choose how you would like to create your CyberShield account.'
+                    : 'Sign in with Google or your email address to access CyberShield.'}
             </p>
           </div>
 
-          {/* Separate Clickable Login & Sign-Up Page Tabs */}
-          {mode !== 'forgot' && (
+          {/* Login & Sign-Up Mode Tabs */}
+          {(mode === 'login' || mode === 'signup') && (
             <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#03091B]/85 border border-blue-400/20">
               <button
                 type="button"
@@ -1331,20 +1470,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             </div>
           )}
 
-          {/* Optional Cloud Setup Helper */}
-          {!isFirebase && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-blue-500/10 border border-blue-400/25 text-xs text-slate-200 flex items-center justify-between gap-2">
-              <span className="font-medium">Local session ready</span>
-              <button
-                type="button"
-                onClick={() => setFirebaseModalOpen(true)}
-                className="text-cyan-300 font-semibold hover:underline shrink-0 cursor-pointer"
-              >
-                {t.auth.setupGuideBtn}
-              </button>
-            </div>
-          )}
-
           {/* Error & Success Feedback */}
           {error && (
             <div
@@ -1366,8 +1491,58 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
             </div>
           )}
 
-          {/* FORGOT PASSWORD VIEW */}
-          {mode === 'forgot' ? (
+          {/* EMAIL VERIFICATION VIEW */}
+          {mode === 'verify' ? (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="p-4 rounded-2xl bg-[#03091B]/80 border border-cyan-400/25 space-y-2 text-center">
+                <div className="w-11 h-11 mx-auto rounded-2xl bg-cyan-500/15 border border-cyan-300/35 flex items-center justify-center text-cyan-300">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <p className="text-xs sm:text-sm text-slate-200">
+                  We sent a verification link to{' '}
+                  <span className="font-semibold text-cyan-300 break-all">
+                    {pendingVerifyEmail || email}
+                  </span>
+                </p>
+                <p className="text-xs text-slate-400">
+                  Open the link in your inbox (check Spam/Promotions if needed), then click Continue below.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCheckVerificationStatus}
+                disabled={isFormBusy}
+                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#2563EB] via-[#0EA5E9] to-[#7C3AED] hover:from-[#3B82F6] hover:via-[#22D3EE] hover:to-[#8B5CF6] disabled:opacity-60 text-white font-bold text-sm shadow-[0_12px_32px_rgba(37,99,235,0.42)] transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isLoading ? 'Checking...' : "I've Verified — Continue"}</span>
+              </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={isFormBusy}
+                  className="py-2.5 px-3 rounded-xl bg-[#03091B]/80 hover:bg-[#0D2254]/80 border border-blue-400/25 text-xs font-semibold text-cyan-200 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Resend Email</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSwitchVerificationAccount}
+                  disabled={isFormBusy}
+                  className="py-2.5 px-3 rounded-xl bg-[#03091B]/80 hover:bg-[#0D2254]/80 border border-blue-400/25 text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Use Different Email</span>
+                </button>
+              </div>
+            </div>
+          ) : mode === 'forgot' ? (
+            /* FORGOT PASSWORD VIEW */
             <form onSubmit={handleForgotSubmit} noValidate className="space-y-4 animate-fadeIn">
               <div>
                 <label
@@ -1392,7 +1567,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isFormBusy}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-[#2563EB] via-[#0EA5E9] to-[#7C3AED] hover:from-[#3B82F6] hover:to-[#8B5CF6] disabled:opacity-60 text-white font-bold text-sm shadow-[0_12px_30px_rgba(37,99,235,0.4)] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
@@ -1401,7 +1576,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
 
               <button
                 type="button"
-                onClick={() => goToAuthPage('login')}
+                onClick={() => {
+                  setMode('login');
+                  setEmailSelected(true);
+                  setError(null);
+                  setSuccessMsg(null);
+                }}
                 className="w-full py-2 text-xs sm:text-sm font-semibold text-cyan-300 hover:text-cyan-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -1409,257 +1589,271 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode = 'login' }) => 
               </button>
             </form>
           ) : (
-            /* LOGIN OR SIGN-UP FORM */
-            <form
-              key={mode}
-              onSubmit={handleAuthSubmit}
-              noValidate
-              className="space-y-4 animate-fadeIn"
-            >
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-fullname"
-                    className="block text-xs font-semibold text-sky-100/90 mb-1.5"
-                  >
-                    Full Name
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="auth-fullname"
-                      type="text"
-                      autoComplete="name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Enter your full name"
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
-                    />
-                  </div>
-                </div>
-              )}
+            /* TWO AUTHENTICATION OPTIONS: GOOGLE & EMAIL */
+            <div className="space-y-4">
+              {/* Option 1: Continue with Google */}
+              <button
+                type="button"
+                onClick={handleGoogleAuth}
+                disabled={isFormBusy}
+                className="w-full py-3.5 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-900 font-bold text-sm shadow-[0_10px_28px_rgba(15,23,42,0.45)] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-3 cursor-pointer"
+              >
+                <GoogleLogoIcon className="w-5 h-5 shrink-0" />
+                <span>{isGoogleLoading ? 'Connecting with Google...' : 'Continue with Google'}</span>
+              </button>
 
-              <div>
-                <label
-                  htmlFor="auth-email"
-                  className="block text-xs font-semibold text-sky-100/90 mb-1.5"
-                >
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="auth-email"
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
-                  />
-                </div>
+              {/* Divider */}
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-sky-300/15" />
+                <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  or
+                </span>
+                <div className="flex-grow border-t border-sky-300/15" />
               </div>
 
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-phone"
-                    className="block text-xs font-semibold text-sky-100/90 mb-1.5"
-                  >
-                    Phone Number
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="auth-phone"
-                      type="tel"
-                      autoComplete="tel"
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                      placeholder="+91 98765 43210"
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="auth-password"
-                  className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+              {/* Option 2: Continue with Email */}
+              {!emailSelected ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setSuccessMsg(null);
+                    setEmailSelected(true);
+                  }}
+                  disabled={isFormBusy}
+                  className="w-full py-3.5 px-4 rounded-xl bg-[#071638]/85 hover:bg-[#0D2254] border border-cyan-400/35 hover:border-cyan-300/70 disabled:opacity-60 text-white font-bold text-sm shadow-[0_10px_28px_rgba(6,182,212,0.16)] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2.5 cursor-pointer"
                 >
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-
-                {mode === 'signup' && password.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    <div className="flex justify-between text-[11px] font-medium text-slate-300">
-                      <span>
-                        {t.auth.strengthPrefix} {strengthMeta.label}
-                      </span>
-                      <span className="tabular-nums">
-                        {password.length}/8+ {t.auth.charsSuffix}
-                      </span>
+                  <Mail className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <span>Continue with Email</span>
+                </button>
+              ) : (
+                <form
+                  key={mode}
+                  onSubmit={handleAuthSubmit}
+                  noValidate
+                  className="space-y-4 animate-fadeIn"
+                >
+                  {mode === 'signup' && (
+                    <div>
+                      <label
+                        htmlFor="auth-fullname"
+                        className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+                      >
+                        Full Name
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          id="auth-fullname"
+                          type="text"
+                          autoComplete="name"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Enter your full name"
+                          className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
+                        />
+                      </div>
                     </div>
-                    <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${strengthMeta.bar}`}
-                        style={{ width: `${(pwdScore / 4) * 100}%` }}
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="auth-email"
+                      className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+                    >
+                      Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="auth-email"
+                        type="email"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
                       />
                     </div>
                   </div>
-                )}
-              </div>
 
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-confirm-password"
-                    className="block text-xs font-semibold text-sky-100/90 mb-1.5"
-                  >
-                    Confirm Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="auth-confirm-password"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={
-                        showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
-                      }
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-                    >
-                      {showConfirmPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                  {confirmPassword.length > 0 && password !== confirmPassword && (
-                    <p className="mt-1 text-[11px] font-medium text-rose-300">
-                      Passwords do not match yet.
-                    </p>
+                  {mode === 'signup' && (
+                    <div>
+                      <label
+                        htmlFor="auth-phone"
+                        className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+                      >
+                        Phone Number
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          id="auth-phone"
+                          type="tel"
+                          autoComplete="tel"
+                          value={phoneNumber}
+                          onChange={(e) => setPhoneNumber(e.target.value)}
+                          placeholder="+91 98765 43210"
+                          className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
+                        />
+                      </div>
+                    </div>
                   )}
-                </div>
-              )}
 
-              {mode === 'login' && (
-                <div className="flex items-center justify-between gap-3 pt-0.5">
-                  <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(e) => setRememberMe(e.target.checked)}
-                      className="w-4 h-4 rounded border-blue-400/40 bg-[#03091B] text-cyan-400 focus:ring-cyan-400 cursor-pointer"
-                    />
-                    <span>Remember Me</span>
-                  </label>
+                  <div>
+                    <label
+                      htmlFor="auth-password"
+                      className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+                    >
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="auth-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    {mode === 'signup' && password.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        <div className="flex justify-between text-[11px] font-medium text-slate-300">
+                          <span>
+                            {t.auth.strengthPrefix} {strengthMeta.label}
+                          </span>
+                          <span className="tabular-nums">
+                            {password.length}/8+ {t.auth.charsSuffix}
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${strengthMeta.bar}`}
+                            style={{ width: `${(pwdScore / 4) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {mode === 'signup' && (
+                    <div>
+                      <label
+                        htmlFor="auth-confirm-password"
+                        className="block text-xs font-semibold text-sky-100/90 mb-1.5"
+                      >
+                        Confirm Password
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-cyan-300/80 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          id="auth-confirm-password"
+                          type={showConfirmPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-[#03091B]/85 border border-blue-400/25 text-white placeholder-slate-400 text-sm focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/25 transition-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword((prev) => !prev)}
+                          aria-label={
+                            showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                          }
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                        >
+                          {showConfirmPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      {confirmPassword.length > 0 && password !== confirmPassword && (
+                        <p className="mt-1 text-[11px] font-medium text-rose-300">
+                          Passwords do not match yet.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {mode === 'login' && (
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
+                      <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={rememberMe}
+                          onChange={(e) => setRememberMe(e.target.checked)}
+                          className="w-4 h-4 rounded border-blue-400/40 bg-[#03091B] text-cyan-400 focus:ring-cyan-400 cursor-pointer"
+                        />
+                        <span>Remember Me</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('forgot');
+                          setError(null);
+                          setSuccessMsg(null);
+                        }}
+                        className="text-xs sm:text-sm font-semibold text-cyan-300 hover:text-cyan-200 hover:underline transition-colors cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+                  )}
 
                   <button
-                    type="button"
-                    onClick={() => {
-                      setMode('forgot');
-                      setError(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-xs sm:text-sm font-semibold text-cyan-300 hover:text-cyan-200 hover:underline transition-colors cursor-pointer"
+                    type="submit"
+                    disabled={isFormBusy}
+                    className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#2563EB] via-[#0EA5E9] to-[#7C3AED] hover:from-[#3B82F6] hover:via-[#22D3EE] hover:to-[#8B5CF6] disabled:opacity-60 text-white font-bold text-sm shadow-[0_12px_32px_rgba(37,99,235,0.42),inset_0_1px_0_rgba(255,255,255,0.28)] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
                   >
-                    Forgot Password?
+                    <span>
+                      {isLoading
+                        ? t.auth.authenticatingBtn
+                        : mode === 'login'
+                          ? 'Login'
+                          : 'Sign Up'}
+                    </span>
+                    {!isLoading && <ArrowRight className="w-4 h-4" />}
                   </button>
-                </div>
+                </form>
               )}
-
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#2563EB] via-[#0EA5E9] to-[#7C3AED] hover:from-[#3B82F6] hover:via-[#22D3EE] hover:to-[#8B5CF6] disabled:opacity-60 text-white font-bold text-sm shadow-[0_12px_32px_rgba(37,99,235,0.42),inset_0_1px_0_rgba(255,255,255,0.28)] hover:-translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <span>
-                  {isLoading
-                    ? t.auth.authenticatingBtn
-                    : mode === 'login'
-                      ? 'Login'
-                      : 'Sign Up'}
-                </span>
-                {!isLoading && <ArrowRight className="w-4 h-4" />}
-              </button>
-            </form>
+            </div>
           )}
 
-          {/* Footer Links Between Separate Login & Sign-Up Pages + Guest Option */}
-          <div className="pt-3 border-t border-sky-300/15 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() => goToAuthPage(mode === 'login' ? 'signup' : 'login')}
-              className="text-slate-300 hover:text-cyan-200 font-medium cursor-pointer"
-            >
-              {mode === 'login'
-                ? "Don't have an account? Sign Up"
-                : 'Already have an account? Login'}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleStartLocalSession}
-              className="text-cyan-300 font-semibold hover:underline cursor-pointer"
-            >
-              {t.auth.guestContinueBtn}
-            </button>
-          </div>
+          {/* Footer Link Between Login & Sign-Up */}
+          {(mode === 'login' || mode === 'signup') && (
+            <div className="pt-3 border-t border-sky-300/15 flex items-center justify-center text-xs">
+              <button
+                type="button"
+                onClick={() => goToAuthPage(mode === 'login' ? 'signup' : 'login')}
+                className="text-slate-300 hover:text-cyan-200 font-medium cursor-pointer"
+              >
+                {mode === 'login'
+                  ? "Don't have an account? Sign Up"
+                  : 'Already have an account? Login'}
+              </button>
+            </div>
+          )}
         </div>
-
-        {/* Highlighted Glowing 3D Start Button on Login Page */}
-        {mode === 'login' && (
-          <div className="mt-5 flex justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                setCurrentPage('scanner');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="group relative w-full sm:w-auto min-w-[240px] inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl text-sm sm:text-base font-extrabold tracking-wide text-white overflow-hidden bg-gradient-to-b from-[#38BDF8] via-[#0284C7] to-[#1D4ED8] border border-cyan-200/70 shadow-[0_6px_0_#1E3A8A,0_14px_38px_rgba(34,211,238,0.52),0_0_52px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.55)] hover:from-[#67E8F9] hover:via-[#0EA5E9] hover:to-[#2563EB] hover:-translate-y-0.5 hover:shadow-[0_8px_0_#1E3A8A,0_18px_46px_rgba(34,211,238,0.68),0_0_64px_rgba(56,189,248,0.55),inset_0_1px_0_rgba(255,255,255,0.7)] active:translate-y-1 active:shadow-[0_2px_0_#1E3A8A,0_8px_20px_rgba(34,211,238,0.45)] transition-all duration-200 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 bg-gradient-to-r from-transparent via-white/35 to-transparent"
-              />
-              <span className="relative drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]">
-                Start
-              </span>
-              <ArrowRight className="relative w-5 h-5 text-cyan-100 transition-transform duration-200 group-hover:translate-x-1" />
-            </button>
-          </div>
-        )}
       </div>
     </section>
   );

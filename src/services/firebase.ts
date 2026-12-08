@@ -1,39 +1,118 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { 
-  getAuth, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut, 
-  onAuthStateChanged,
+import {
+  getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile,
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
   type Auth,
-  type User
+  type User,
 } from 'firebase/auth';
-import { 
-  getFirestore, 
-  doc, 
-  setDoc, 
-  getDoc, 
-  collection, 
-  addDoc, 
-  query, 
-  where, 
-  orderBy, 
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  updateDoc,
+  getDoc,
+  getDocFromServer,
+  collection,
+  query,
+  where,
+  limit,
   getDocs,
-  type Firestore 
+  serverTimestamp,
+  type Firestore,
 } from 'firebase/firestore';
 import type { UserProfile, ScamScanResult, UserStats, QuizTopic } from '../types';
+import {
+  hasProcessedQuizAttempt,
+  markQuizAttemptProcessed,
+  loadQuizRotationState,
+  saveQuizRotationState,
+} from '../utils/quizEngine';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
 let isConfigured = false;
 
-// Attempt to load Firebase config gracefully without breaking bundler if absent
-const configModules: Record<string, any> = import.meta.glob('/firebase-applet-config.json', { eager: true });
+// Load Firebase config gracefully without breaking bundler if absent
+const configModules: Record<string, any> = import.meta.glob('/firebase-applet-config.json', {
+  eager: true,
+});
 const configModule = configModules['/firebase-applet-config.json'];
-const config = configModule?.default || (typeof window !== 'undefined' ? (window as any).__FIREBASE_CONFIG__ : null);
+const config =
+  configModule?.default ||
+  (typeof window !== 'undefined' ? (window as any).__FIREBASE_CONFIG__ : null);
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const currentUser = auth?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(firestore: Firestore) {
+  try {
+    await getDocFromServer(doc(firestore, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
 
 try {
   if (config && config.apiKey && config.projectId) {
@@ -43,22 +122,30 @@ try {
       app = getApps()[0];
     }
     auth = getAuth(app);
-    db = getFirestore(app, config.firestoreDatabaseId);
+    db = config.firestoreDatabaseId
+      ? getFirestore(app, config.firestoreDatabaseId)
+      : getFirestore(app);
     isConfigured = true;
-    console.log('Firebase successfully initialized for project:', config.projectId);
+    void testConnection(db);
   }
 } catch {
-  // Firebase configuration not yet provisioned
   isConfigured = false;
 }
 
 export const isFirebaseConfigured = () => isConfigured;
-export { auth, db };
+export {
+  auth,
+  db,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile,
+};
 
-// Local session storage keys for fallback when Firebase is not yet provisioned
+// Local session storage keys for offline/guest fallback
 const LOCAL_USER_KEY = 'cybershield_local_user';
 const LOCAL_HISTORY_KEY = 'cybershield_scan_history';
-const LOCAL_QUIZ_STATS_KEY = 'cybershield_quiz_stats';
 
 const DEFAULT_STATS: UserStats = {
   totalQuizzesAttempted: 0,
@@ -100,26 +187,332 @@ export const calculateThreatLevel = (accuracy: number, totalAnswered: number): s
   return 'Vulnerable (Level 1 - Needs Reinforcement)';
 };
 
-// Scan History Functions
-export const saveScanHistory = async (scan: ScamScanResult, userUid?: string): Promise<void> => {
-  if (isConfigured && db && userUid) {
-    try {
-      await addDoc(collection(db, 'users', userUid, 'scans'), {
-        ...scan,
-        savedAt: Date.now(),
-      });
-      return;
-    } catch (err) {
-      console.warn('Firestore write failed, falling back to local history:', err);
+export async function applyAuthPersistence(rememberMe: boolean): Promise<void> {
+  if (!auth) return;
+  try {
+    await setPersistence(
+      auth,
+      rememberMe ? browserLocalPersistence : browserSessionPersistence
+    );
+  } catch {
+    // Fallback gracefully if third-party storage is restricted inside iframe
+  }
+}
+
+function toSafeMillis(value: unknown, fallback = Date.now()): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (value && typeof (value as { toMillis?: () => number }).toMillis === 'function') {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+}
+
+function sanitizeDocId(rawId: string | undefined, prefix = 'scan'): string {
+  const cleaned = (rawId || `${prefix}-${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 128);
+  return cleaned || `${prefix}-${Date.now()}`;
+}
+
+function clampStringArray(arr: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .slice(0, maxItems)
+    .map((item) => item.slice(0, maxLen));
+}
+
+function isVerifiedFirebaseUser(firebaseUser: User | null): firebaseUser is User {
+  if (!firebaseUser) return false;
+  return (
+    firebaseUser.emailVerified === true ||
+    firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+  );
+}
+
+function sanitizeStats(raw?: Partial<UserStats>): UserStats {
+  const totalQuizzesAttempted = Math.min(
+    100000,
+    Math.max(0, Math.round(Number(raw?.totalQuizzesAttempted) || 0))
+  );
+  const totalQuestionsAnswered = Math.min(
+    1000000,
+    Math.max(0, Math.round(Number(raw?.totalQuestionsAnswered) || 0))
+  );
+  const correctAnswers = Math.min(
+    totalQuestionsAnswered,
+    Math.max(0, Math.round(Number(raw?.correctAnswers) || 0))
+  );
+  const accuracyPercentage = Math.min(
+    100,
+    Math.max(0, Number(raw?.accuracyPercentage) || 0)
+  );
+  const scamsScanned = Math.min(
+    1000000,
+    Math.max(0, Math.round(Number(raw?.scamsScanned) || 0))
+  );
+  const threatReadinessLevel =
+    typeof raw?.threatReadinessLevel === 'string' && raw.threatReadinessLevel.trim()
+      ? raw.threatReadinessLevel.trim().slice(0, 100)
+      : DEFAULT_STATS.threatReadinessLevel;
+
+  return {
+    totalQuizzesAttempted,
+    totalQuestionsAnswered,
+    correctAnswers,
+    accuracyPercentage,
+    scamsScanned,
+    threatReadinessLevel,
+  };
+}
+
+const inFlightProfileRequests = new Map<string, Promise<UserProfile>>();
+
+export async function getOrCreateUserProfile(
+  firebaseUser: User,
+  options?: {
+    displayName?: string;
+    phoneNumber?: string;
+    authProvider?: 'google' | 'password';
+  }
+): Promise<UserProfile> {
+  const existingRequest = inFlightProfileRequests.get(firebaseUser.uid);
+  if (existingRequest) {
+    const existingProfile = await existingRequest;
+    const hasExplicitMetadata =
+      Boolean(options?.displayName?.trim() && options.displayName.trim() !== existingProfile.displayName) ||
+      Boolean(options?.phoneNumber?.trim());
+    if (!hasExplicitMetadata) {
+      return existingProfile;
     }
   }
 
-  // Local storage fallback
+  const requestPromise = getOrCreateUserProfileInternal(firebaseUser, options).finally(() => {
+    if (inFlightProfileRequests.get(firebaseUser.uid) === requestPromise) {
+      inFlightProfileRequests.delete(firebaseUser.uid);
+    }
+  });
+  inFlightProfileRequests.set(firebaseUser.uid, requestPromise);
+  return requestPromise;
+}
+
+async function getOrCreateUserProfileInternal(
+  firebaseUser: User,
+  options?: {
+    displayName?: string;
+    phoneNumber?: string;
+    authProvider?: 'google' | 'password';
+  }
+): Promise<UserProfile> {
+  const fallbackName =
+    options?.displayName?.trim() ||
+    firebaseUser.displayName?.trim() ||
+    firebaseUser.email?.split('@')[0] ||
+    'Cyber Guardian';
+
+  const cached = getStoredLocalUser();
+  const baseProfile: UserProfile =
+    cached && cached.uid === firebaseUser.uid
+      ? {
+          ...cached,
+          email: firebaseUser.email || cached.email,
+          displayName: options?.displayName?.trim() || cached.displayName || fallbackName,
+        }
+      : {
+          uid: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          displayName: fallbackName,
+          createdAt: Date.now(),
+          stats: { ...DEFAULT_STATS },
+          weakTopics: [],
+          strongTopics: [],
+        };
+
+  if (!isConfigured || !db || !isVerifiedFirebaseUser(firebaseUser)) {
+    saveStoredLocalUser(baseProfile);
+    return baseProfile;
+  }
+
+  const userPath = `users/${firebaseUser.uid}`;
+  const userRef = doc(db, 'users', firebaseUser.uid);
+
+  let snap;
+  try {
+    snap = await getDoc(userRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, userPath);
+  }
+
+  if (snap.exists()) {
+    const data = snap.data() as Record<string, any>;
+    const statsObj = (data.stats || {}) as Partial<UserStats>;
+    const mergedProfile: UserProfile = {
+      uid: firebaseUser.uid,
+      email: typeof data.email === 'string' ? data.email : firebaseUser.email || '',
+      displayName:
+        options?.displayName?.trim() ||
+        (typeof data.displayName === 'string' && data.displayName.trim()) ||
+        fallbackName,
+      createdAt: toSafeMillis(data.createdAt, baseProfile.createdAt),
+      stats: {
+        totalQuizzesAttempted: Number(statsObj.totalQuizzesAttempted) || 0,
+        totalQuestionsAnswered: Number(statsObj.totalQuestionsAnswered) || 0,
+        correctAnswers: Number(statsObj.correctAnswers) || 0,
+        accuracyPercentage: Number(statsObj.accuracyPercentage) || 0,
+        scamsScanned: Number(statsObj.scamsScanned) || 0,
+        threatReadinessLevel:
+          typeof statsObj.threatReadinessLevel === 'string' && statsObj.threatReadinessLevel
+            ? statsObj.threatReadinessLevel
+            : DEFAULT_STATS.threatReadinessLevel,
+      },
+      weakTopics: clampStringArray(data.weakTopics, 30, 120),
+      strongTopics: clampStringArray(data.strongTopics, 30, 120),
+    };
+
+    // Update profile metadata only if displayName or phoneNumber was explicitly supplied
+    const needsProfileUpdate =
+      Boolean(options?.displayName?.trim() && options.displayName.trim() !== data.displayName) ||
+      Boolean(options?.phoneNumber?.trim() && options.phoneNumber.trim() !== data.phoneNumber);
+
+    if (needsProfileUpdate) {
+      try {
+        await updateDoc(userRef, {
+          displayName: mergedProfile.displayName.slice(0, 120),
+          ...(options?.phoneNumber?.trim()
+            ? { phoneNumber: options.phoneNumber.trim().slice(0, 32) }
+            : {}),
+          ...(options?.authProvider ? { authProvider: options.authProvider } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, userPath);
+      }
+    }
+
+    saveStoredLocalUser(mergedProfile);
+    return mergedProfile;
+  }
+
+  const provider =
+    options?.authProvider ||
+    (firebaseUser.providerData.some((p) => p.providerId === 'google.com') ? 'google' : 'password');
+
+  const createPayload: Record<string, unknown> = {
+    uid: firebaseUser.uid,
+    email: (firebaseUser.email || '').slice(0, 254),
+    displayName: fallbackName.slice(0, 120),
+    authProvider: provider,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    stats: {
+      totalQuizzesAttempted: 0,
+      totalQuestionsAnswered: 0,
+      correctAnswers: 0,
+      accuracyPercentage: 0,
+      scamsScanned: 0,
+      threatReadinessLevel: DEFAULT_STATS.threatReadinessLevel,
+    },
+    weakTopics: [],
+    strongTopics: [],
+  };
+
+  if (options?.phoneNumber?.trim()) {
+    createPayload.phoneNumber = options.phoneNumber.trim().slice(0, 32);
+  }
+
+  try {
+    await setDoc(userRef, createPayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, userPath);
+  }
+
+  saveStoredLocalUser(baseProfile);
+  return baseProfile;
+}
+
+export async function signInWithGooglePopup(_rememberMe = true): Promise<UserProfile> {
+  if (!isConfigured || !auth) {
+    throw new Error('Firebase Authentication is not configured in this environment.');
+  }
+
+  await applyAuthPersistence(true);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  const credential = await signInWithPopup(auth, provider);
+  return getOrCreateUserProfile(credential.user, { authProvider: 'google' });
+}
+
+// Scan History Functions
+export const saveScanHistory = async (scan: ScamScanResult, userUid?: string): Promise<void> => {
+  const currentUser = auth?.currentUser;
+  const canPersistToCloud =
+    isConfigured &&
+    db &&
+    userUid &&
+    !userUid.startsWith('local-') &&
+    isVerifiedFirebaseUser(currentUser ?? null) &&
+    currentUser?.uid === userUid;
+
+  if (canPersistToCloud && db && userUid) {
+    const safeScanId = sanitizeDocId(scan.id, 'scan');
+    const scanPath = `users/${userUid}/scans/${safeScanId}`;
+
+    try {
+      // Ensure parent user doc exists to satisfy relational Master Gate
+      const userDocSnap = await getDoc(doc(db, 'users', userUid));
+      if (!userDocSnap.exists() && currentUser) {
+        await getOrCreateUserProfile(currentUser);
+      }
+
+      const firestoreScanPayload: Record<string, unknown> = {
+        id: safeScanId,
+        ownerUid: userUid,
+        timestamp: typeof scan.timestamp === 'number' && scan.timestamp > 0 ? scan.timestamp : Date.now(),
+        savedAt: serverTimestamp(),
+        content: (scan.content?.trim() ? scan.content : 'Scanned payload').slice(0, 10000),
+        contentType: ['SMS', 'WhatsApp', 'Email', 'URL', 'General'].includes(scan.contentType)
+          ? scan.contentType
+          : 'General',
+        riskLevel: ['No Risk', 'Low Risk', 'Medium Risk', 'High Risk', 'Uncertain'].includes(
+          scan.riskLevel
+        )
+          ? scan.riskLevel
+          : 'Uncertain',
+        riskScore: Math.max(0, Math.min(100, Math.round(Number(scan.riskScore) || 0))),
+        warningSigns: clampStringArray(scan.warningSigns, 30, 500),
+        suspiciousKeywords: clampStringArray(scan.suspiciousKeywords, 50, 120),
+        explanation: (scan.explanation || '').slice(0, 4000),
+        safetyActions: clampStringArray(scan.safetyActions, 20, 500),
+        disclaimer: (scan.disclaimer || 'CyberShield automated risk guidance.').slice(0, 500),
+      };
+
+      if (typeof scan.sender === 'string' && scan.sender.trim()) {
+        firestoreScanPayload.sender = scan.sender.trim().slice(0, 256);
+      }
+      if (typeof scan.detailedRiskLevel === 'string' && scan.detailedRiskLevel.trim()) {
+        firestoreScanPayload.detailedRiskLevel = scan.detailedRiskLevel.trim().slice(0, 64);
+      }
+      if (typeof scan.messageCategory === 'string' && scan.messageCategory.trim()) {
+        firestoreScanPayload.messageCategory = scan.messageCategory.trim().slice(0, 120);
+      }
+      if (Array.isArray(scan.safeIndicators) && scan.safeIndicators.length > 0) {
+        firestoreScanPayload.safeIndicators = clampStringArray(scan.safeIndicators, 30, 500);
+      }
+
+      await setDoc(doc(db, 'users', userUid, 'scans', safeScanId), firestoreScanPayload);
+      return;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, scanPath);
+    }
+  }
+
+  // Local storage fallback for guest/unauthenticated sessions
   try {
     const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
     const history: ScamScanResult[] = raw ? JSON.parse(raw) : [];
     history.unshift(scan);
-    // Keep last 30 scans
     if (history.length > 30) history.pop();
     localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(history));
   } catch (err) {
@@ -128,17 +521,49 @@ export const saveScanHistory = async (scan: ScamScanResult, userUid?: string): P
 };
 
 export const getScanHistory = async (userUid?: string): Promise<ScamScanResult[]> => {
-  if (isConfigured && db && userUid) {
+  const currentUser = auth?.currentUser;
+  const canReadCloud =
+    isConfigured &&
+    db &&
+    userUid &&
+    !userUid.startsWith('local-') &&
+    isVerifiedFirebaseUser(currentUser ?? null) &&
+    currentUser?.uid === userUid;
+
+  if (canReadCloud && db && userUid) {
+    const scansPath = `users/${userUid}/scans`;
     try {
-      const q = query(collection(db, 'users', userUid, 'scans'), orderBy('timestamp', 'desc'));
+      const q = query(
+        collection(db, 'users', userUid, 'scans'),
+        where('ownerUid', '==', userUid),
+        limit(50)
+      );
       const snapshot = await getDocs(q);
       const list: ScamScanResult[] = [];
-      snapshot.forEach(docSnap => {
-        list.push({ id: docSnap.id, ...(docSnap.data() as any) });
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Record<string, any>;
+        list.push({
+          id: docSnap.id,
+          timestamp: Number(data.timestamp) || Date.now(),
+          content: String(data.content || ''),
+          contentType: data.contentType || 'General',
+          sender: typeof data.sender === 'string' ? data.sender : undefined,
+          riskLevel: data.riskLevel || 'Uncertain',
+          detailedRiskLevel: data.detailedRiskLevel,
+          riskScore: Number(data.riskScore) || 0,
+          messageCategory: data.messageCategory,
+          warningSigns: Array.isArray(data.warningSigns) ? data.warningSigns : [],
+          safeIndicators: Array.isArray(data.safeIndicators) ? data.safeIndicators : undefined,
+          suspiciousKeywords: Array.isArray(data.suspiciousKeywords) ? data.suspiciousKeywords : [],
+          explanation: String(data.explanation || ''),
+          safetyActions: Array.isArray(data.safetyActions) ? data.safetyActions : [],
+          disclaimer: String(data.disclaimer || ''),
+        });
       });
-      if (list.length > 0) return list;
+      list.sort((a, b) => b.timestamp - a.timestamp);
+      return list;
     } catch (err) {
-      console.warn('Firestore read failed, falling back to local history:', err);
+      handleFirestoreError(err, OperationType.LIST, scansPath);
     }
   }
 
@@ -150,16 +575,63 @@ export const getScanHistory = async (userUid?: string): Promise<ScamScanResult[]
   }
 };
 
-import {
-  hasProcessedQuizAttempt,
-  markQuizAttemptProcessed,
-  loadQuizRotationState,
-  saveQuizRotationState,
-} from '../utils/quizEngine';
+export async function incrementUserScanCount(user: UserProfile): Promise<UserProfile> {
+  const nextStats: UserStats = sanitizeStats({
+    ...user.stats,
+    scamsScanned: (user.stats.scamsScanned || 0) + 1,
+  });
+  const updated: UserProfile = {
+    ...user,
+    stats: nextStats,
+  };
+  saveStoredLocalUser(updated);
+
+  const currentUser = auth?.currentUser;
+  if (
+    isConfigured &&
+    db &&
+    !user.uid.startsWith('local-') &&
+    isVerifiedFirebaseUser(currentUser ?? null) &&
+    currentUser?.uid === user.uid
+  ) {
+    const userPath = `users/${user.uid}`;
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const snap = await getDoc(userRef);
+      if (snap.exists()) {
+        await updateDoc(userRef, {
+          stats: nextStats,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (currentUser) {
+        await getOrCreateUserProfile(currentUser);
+        await updateDoc(userRef, {
+          stats: nextStats,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, userPath);
+    }
+  }
+
+  return updated;
+}
 
 // Sync previously seen quiz question IDs from existing Firestore user document if present
 export const syncSeenQuizIdsFromDb = async (userUid?: string): Promise<void> => {
-  if (!isConfigured || !db || !userUid || userUid.startsWith('local-')) return;
+  const currentUser = auth?.currentUser;
+  if (
+    !isConfigured ||
+    !db ||
+    !userUid ||
+    userUid.startsWith('local-') ||
+    currentUser?.uid !== userUid
+  ) {
+    return;
+  }
+
+  const userPath = `users/${userUid}`;
   try {
     const snap = await getDoc(doc(db, 'users', userUid));
     if (snap.exists()) {
@@ -181,8 +653,8 @@ export const syncSeenQuizIdsFromDb = async (userUid?: string): Promise<void> => 
         );
       }
     }
-  } catch {
-    // Preserve local quiz rotation state if cloud read is unavailable
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, userPath);
   }
 };
 
@@ -221,18 +693,23 @@ export const updateQuizMetrics = async (
     }
   });
 
+  const updatedStats: UserStats = sanitizeStats({
+    ...user.stats,
+    totalQuizzesAttempted: newQuizzes,
+    totalQuestionsAnswered: newAnswered,
+    correctAnswers: newCorrect,
+    accuracyPercentage: newAccuracy,
+    threatReadinessLevel: newLevel,
+  });
+
+  const weakTopics = Array.from(nextWeakSet).slice(0, 30);
+  const strongTopics = Array.from(nextStrongSet).slice(0, 30);
+
   const updatedProfile: UserProfile = {
     ...user,
-    stats: {
-      ...user.stats,
-      totalQuizzesAttempted: newQuizzes,
-      totalQuestionsAnswered: newAnswered,
-      correctAnswers: newCorrect,
-      accuracyPercentage: newAccuracy,
-      threatReadinessLevel: newLevel,
-    },
-    weakTopics: Array.from(nextWeakSet),
-    strongTopics: Array.from(nextStrongSet),
+    stats: updatedStats,
+    weakTopics,
+    strongTopics,
   };
 
   if (attemptId) {
@@ -241,18 +718,35 @@ export const updateQuizMetrics = async (
 
   saveStoredLocalUser(updatedProfile);
 
-  if (isConfigured && db && user.uid && !user.uid.startsWith('local-')) {
+  const currentUser = auth?.currentUser;
+  if (
+    isConfigured &&
+    db &&
+    user.uid &&
+    !user.uid.startsWith('local-') &&
+    isVerifiedFirebaseUser(currentUser ?? null) &&
+    currentUser?.uid === user.uid
+  ) {
+    const userPath = `users/${user.uid}`;
+    const boundedSeen = Array.isArray(seenQuestionIds)
+      ? clampStringArray(seenQuestionIds.slice(-300), 300, 120)
+      : undefined;
+
     try {
-      await setDoc(
-        doc(db, 'users', user.uid),
-        {
-          ...updatedProfile,
-          ...(seenQuestionIds ? { seenQuestionIds } : {}),
-        },
-        { merge: true }
-      );
+      const userRef = doc(db, 'users', user.uid);
+      const snap = await getDoc(userRef);
+      if (!snap.exists() && currentUser) {
+        await getOrCreateUserProfile(currentUser);
+      }
+      await updateDoc(userRef, {
+        stats: updatedStats,
+        weakTopics,
+        strongTopics,
+        ...(boundedSeen ? { seenQuestionIds: boundedSeen } : {}),
+        updatedAt: serverTimestamp(),
+      });
     } catch (err) {
-      console.warn('Failed to sync profile to Firestore:', err);
+      handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
   }
 

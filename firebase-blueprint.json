@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserStats": {
+      "title": "UserStats",
+      "description": "Aggregated cybersecurity readiness and quiz performance metrics for a user.",
+      "type": "object",
+      "properties": {
+        "totalQuizzesAttempted": {
+          "type": "number",
+          "description": "Total number of adaptive quizzes completed."
+        },
+        "totalQuestionsAnswered": {
+          "type": "number",
+          "description": "Total number of quiz questions answered."
+        },
+        "correctAnswers": {
+          "type": "number",
+          "description": "Total number of quiz questions answered correctly."
+        },
+        "accuracyPercentage": {
+          "type": "number",
+          "description": "Overall quiz accuracy percentage (0-100)."
+        },
+        "scamsScanned": {
+          "type": "number",
+          "description": "Total count of scam checks performed."
+        },
+        "threatReadinessLevel": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Computed CyberShield readiness tier label."
+        }
+      },
+      "required": [
+        "totalQuizzesAttempted",
+        "totalQuestionsAnswered",
+        "correctAnswers",
+        "accuracyPercentage",
+        "scamsScanned",
+        "threatReadinessLevel"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated CyberShield user profile, readiness stats, and quiz topic mastery.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified account email address (PII restricted to owner)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional user phone number (PII restricted to owner)."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "password"],
+          "description": "Primary Firebase Authentication provider used."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        },
+        "stats": {
+          "type": "object",
+          "$ref": "#/entities/UserStats",
+          "description": "User readiness and assessment statistics."
+        },
+        "weakTopics": {
+          "type": "array",
+          "description": "Bounded list of quiz topics below mastery threshold."
+        },
+        "strongTopics": {
+          "type": "array",
+          "description": "Bounded list of mastered quiz topics."
+        },
+        "seenQuestionIds": {
+          "type": "array",
+          "description": "Bounded list of recently seen adaptive quiz question IDs."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "createdAt",
+        "updatedAt",
+        "stats",
+        "weakTopics",
+        "strongTopics"
+      ]
+    },
+    "ScamScanRecord": {
+      "title": "ScamScanRecord",
+      "description": "Saved scam inspection result under a user's private scan history subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Client-generated scan identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Owner Firebase Auth UID matching parent user document."
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Client scan creation epoch milliseconds."
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved to Firestore."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "Scanned message or URL content."
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["SMS", "WhatsApp", "Email", "URL", "General"],
+          "description": "Channel or payload type inspected."
+        },
+        "sender": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional sender identifier."
+        },
+        "riskLevel": {
+          "type": "string",
+          "enum": ["No Risk", "Low Risk", "Medium Risk", "High Risk", "Uncertain"],
+          "description": "Normalized risk category."
+        },
+        "detailedRiskLevel": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Granular risk badge label."
+        },
+        "riskScore": {
+          "type": "number",
+          "description": "Computed risk score between 0 and 100."
+        },
+        "messageCategory": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Detected threat or message category."
+        },
+        "warningSigns": {
+          "type": "array",
+          "description": "Bounded list of detected warning indicators."
+        },
+        "safeIndicators": {
+          "type": "array",
+          "description": "Bounded list of verified safe indicators."
+        },
+        "suspiciousKeywords": {
+          "type": "array",
+          "description": "Bounded list of matched suspicious keywords."
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Human-readable risk assessment summary."
+        },
+        "safetyActions": {
+          "type": "array",
+          "description": "Bounded list of recommended next safety steps."
+        },
+        "disclaimer": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Safety disclaimer string."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "timestamp",
+        "savedAt",
+        "content",
+        "contentType",
+        "riskLevel",
+        "riskScore",
+        "warningSigns",
+        "suspiciousKeywords",
+        "explanation",
+        "safetyActions",
+        "disclaimer"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile, readiness metrics, and quiz topic progress owned strictly by userId."
+    },
+    "/users/{userId}/scans/{scanId}": {
+      "schema": {
+        "$ref": "#/entities/ScamScanRecord"
+      },
+      "description": "Private scam inspection history records belonging to userId."
+    }
+  }
+}

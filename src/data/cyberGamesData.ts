@@ -1,24 +1,23 @@
 import type { SupportedLanguage } from '../types';
 
 export type CyberGameId =
-  | 'virus-invasion'
-  | 'cyber-detective'
-  | 'link-hunter'
-  | 'phishing-trap';
+  | 'mask-off'
+  | 'link-pop'
+  | 'money-shield'
+  | 'notification-ninja'
+  | 'qr-guardian';
 
 export type GameGenre =
-  | 'Action'
-  | 'Puzzle'
-  | 'Arcade'
-  | 'Simulation';
+  | 'Identity Lab'
+  | 'Link Blaster'
+  | 'Vault Runner'
+  | 'Dojo Slicer'
+  | 'QR Plaza';
 
 export interface GameCardMeta {
   id: CyberGameId;
   genre: GameGenre;
   genreLabel: Record<SupportedLanguage, string>;
-  gradient: string;
-  border: string;
-  accentText: string;
   btnGradient: string;
   title: Record<SupportedLanguage, string>;
   tagline: Record<SupportedLanguage, string>;
@@ -33,143 +32,156 @@ export interface AchievementDef {
 
 export const GAME_ACHIEVEMENTS: AchievementDef[] = [
   {
-    id: 'virus-slayer',
-    icon: '👾',
-    title: { en: 'Virus Blaster', kn: 'ವೈರಸ್ ಬ್ಲಾಸ್ಟರ್', hi: 'वायरस ब्लास्टर' },
+    id: 'mask-master',
+    icon: '🎭',
+    title: { en: 'Mask Breaker', kn: 'ಮಾಸ್ಕ್ ಬ್ರೇಕರ್', hi: 'मास्क ब्रेकर' },
   },
   {
-    id: 'cyber-detective',
-    icon: '🕵️',
-    title: { en: 'Cyber Detective', kn: 'ಸೈಬರ್ ಡಿಟೆಕ್ಟಿವ್', hi: 'साइबर डिटेक्टिव' },
+    id: 'link-popper',
+    icon: '💥',
+    title: { en: 'Link Blaster', kn: 'ಲಿಂಕ್ ಬ್ಲಾಸ್ಟರ್', hi: 'लिंक ब्लास्टर' },
   },
   {
-    id: 'link-hunter',
-    icon: '🎯',
-    title: { en: 'Link Hunter', kn: 'ಲಿಂಕ್ ಹಂಟರ್', hi: 'लिंक हंटर' },
+    id: 'vault-guardian',
+    icon: '🛡️',
+    title: { en: 'Money Guardian', kn: 'ಮನಿ ಗಾರ್ಡಿಯನ್', hi: 'मनी गार्जियन' },
   },
   {
-    id: 'inbox-guardian',
-    icon: '📥',
-    title: { en: 'Inbox Guardian', kn: 'ಇನ್‌ಬಾಕ್ಸ್ ಗಾರ್ಡಿಯನ್', hi: 'इनबॉक्स गार्जियन' },
+    id: 'ninja-slicer',
+    icon: '⚔️',
+    title: { en: 'Alert Ninja', kn: 'ಅಲರ್ಟ್ ನಿಂಜಾ', hi: 'अलर्ट निंजा' },
+  },
+  {
+    id: 'qr-guardian',
+    icon: '📱',
+    title: { en: 'QR Guardian', kn: 'ಕ್ಯೂಆರ್ ಗಾರ್ಡಿಯನ್', hi: 'QR गार्जियन' },
   },
 ];
 
 export const CYBER_GAMES_META: GameCardMeta[] = [
   {
-    id: 'phishing-trap',
-    genre: 'Simulation',
-    genreLabel: { en: 'Inbox Rescue', kn: 'ಇನ್‌ಬಾಕ್ಸ್ ರಕ್ಷಣೆ', hi: 'इनबॉक्स रेस्क्यू' },
-    gradient: 'from-emerald-50 via-teal-50 to-cyan-50',
-    border: 'border-teal-200',
-    accentText: 'text-[#0D9488]',
-    btnGradient: 'from-[#0D9488] to-[#059669]',
+    id: 'mask-off',
+    genre: 'Identity Lab',
+    genreLabel: { en: '3D Holo Unmasker', kn: '3D ಮಾಸ್ಕ್ ಆಫ್', hi: '3D आइडेंटिटी अनमास्कर' },
+    btnGradient: 'from-cyan-500 to-blue-600',
     title: {
-      en: 'Phishing Email – Inbox Rescue',
-      kn: 'ಫಿಶಿಂಗ್ ಇಮೇಲ್ – ಇನ್‌ಬಾಕ್ಸ್ ರೆಸ್ಕ್ಯೂ',
-      hi: 'फ़िशिंग ईमेल – इनबॉक्स रेस्क्यू',
+      en: 'Mask Off',
+      kn: 'ಮಾಸ್ಕ್ ಆಫ್',
+      hi: 'मास्क ऑफ़',
     },
     tagline: {
-      en: 'Explore incoming emails, inspect attachments & drag dangerous threats into Quarantine!',
-      kn: 'ಬರುವ ಇಮೇಲ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ, ಅನುಮಾನಾಸ್ಪದ ಫೈಲ್‌ಗಳನ್ನು ಕ್ವಾರಂಟೈನ್‌ಗೆ ಎಳೆಯಿರಿ!',
-      hi: 'ईमेल और अटैचमेंट्स की जांच करें और खतरनाक खतरों को क्वारंटाइन में डालें!',
+      en: 'Reveal fake social media identities—spin 3D prisms, dodge orbiting shields & cut deepfake puppet tethers.',
+      kn: 'ನಕಲಿ ಸಾಮಾಜಿಕ ಜಾಲತಾಣ ಖಾತೆಗಳನ್ನು ಬಯಲು ಮಾಡಿ—3D ಮಾಸ್ಕ್ ಕ್ಲಿಪ್ ಮತ್ತು ಟೆದರ್‌ಗಳನ್ನು ಕತ್ತರಿಸಿ.',
+      hi: 'फ़ेक सोशल मीडिया पहचान उजागर करें—3D प्रिज्म घुमाएं, शील्ड से बचें और पपेट केबल काटें।',
     },
     controlsHint: {
-      en: 'Inspect & Drag to Quarantine',
-      kn: 'ಪರಿಶೀಲಿಸಿ ಕ್ವಾರಂಟೈನ್‌ಗೆ ಎಳೆಯಿರಿ',
-      hi: 'जांचें और क्वारंटाइन में खींचें',
+      en: 'Drag / A-D Spin · Click Clips & Tethers · E Verify Safe',
+      kn: 'ತಿರುಗಿಸಲು ಎಳೆಯಿರಿ · ಕ್ಲಿಪ್ ಕ್ಲಿಕ್ · E ಸುರಕ್ಷಿತ',
+      hi: 'ड्रैग/A-D घुमाएं · क्लिप/केबल क्लिक · E सेफ़',
     },
   },
   {
-    id: 'link-hunter',
-    genre: 'Arcade',
-    genreLabel: { en: 'Cyber Maze Escape', kn: 'ಸೈಬರ್ ಮೇಜ್ ಎಸ್ಕೇಪ್', hi: 'साइबर मेज़ एस्केप' },
-    gradient: 'from-cyan-50 via-sky-50 to-blue-50',
-    border: 'border-cyan-200',
-    accentText: 'text-[#0891B2]',
-    btnGradient: 'from-[#0891B2] to-[#2563EB]',
+    id: 'link-pop',
+    genre: 'Link Blaster',
+    genreLabel: { en: '3D Raycast Shooter', kn: '3D ಲಿಂಕ್ ಪಾಪ್', hi: '3D लिंक शूटर' },
+    btnGradient: 'from-violet-500 to-cyan-500',
     title: {
-      en: 'Link Hunter – Cyber Maze Escape',
-      kn: 'ಲಿಂಕ್ ಹಂಟರ್ – ಸೈಬರ್ ಮೇಜ್ ಎಸ್ಕೇಪ್',
-      hi: 'लिंक हंटर – साइबर मेज़ एस्केप',
+      en: 'Link Pop',
+      kn: 'ಲಿಂಕ್ ಪಾಪ್',
+      hi: 'लिंक पॉप',
     },
     tagline: {
-      en: 'Navigate a digital labyrinth, audit URL gateways, avoid malicious links and reach safety.',
-      kn: 'ಡಿಜಿಟಲ್ ಜಾಲದಲ್ಲಿ ಚಲಿಸಿ, URL ಗೇಟ್‌ವೇ ಪರೀಕ್ಷಿಸಿ ಸುರಕ್ಷಿತ ಗುರಿ ತಲುಪಿ.',
-      hi: 'डिजिटल भूलभुलैया पार करें, URL गेटवे जांचें और सुरक्षित मंजिल तक पहुंचें।',
+      en: 'Destroy dangerous scam links—pop URL bubbles, crack armored short-URLs & strip camouflaged homographs.',
+      kn: 'ಅಪಾಯಕಾರಿ ಸ್ಕ್ಯಾಮ್ ಲಿಂಕ್‌ಗಳನ್ನು ಲೇಸರ್‌ನಿಂದ ಸಿಡಿಸಿ—ಶಾರ್ಟ್-URL ಕವಚ ಒಡೆಯಿರಿ.',
+      hi: 'खतरनाक स्कैम लिंक नष्ट करें—बबल फोड़ें, शॉर्ट-URL कवच तोड़ें और UV पल्स चलाएं।',
     },
     controlsHint: {
-      en: 'Arrow Keys / WASD / D-Pad',
-      kn: 'ಬಾಣದ ಕೀಗಳು ಅಥವಾ ಡಿ-ಪ್ಯಾಡ್',
-      hi: 'एरो कीज़ या डी-पैड',
+      en: 'Click / Tap Danger URLs · Space UV Strip Pulse',
+      kn: 'ಅಪಾಯಕಾರಿ URL ಕ್ಲಿಕ್ ಮಾಡಿ · Space UV ಪಲ್ಸ್',
+      hi: 'खतरनाक URL पर क्लिक करें · Space UV पल्स',
     },
   },
   {
-    id: 'cyber-detective',
-    genre: 'Puzzle',
-    genreLabel: { en: 'Crime Investigation', kn: 'ಕ್ರೈಮ್ ತನಿಖೆ', hi: 'क्राइम इन्वेस्टीगेशन' },
-    gradient: 'from-violet-50 via-purple-50 to-indigo-50',
-    border: 'border-purple-200',
-    accentText: 'text-[#7C3AED]',
-    btnGradient: 'from-[#7C3AED] to-[#4F46E5]',
+    id: 'money-shield',
+    genre: 'Vault Runner',
+    genreLabel: { en: '3D Payment Vault', kn: '3D ಮನಿ ಶೀಲ್ಡ್', hi: '3D मनी वॉल्ट' },
+    btnGradient: 'from-amber-500 to-orange-600',
     title: {
-      en: 'Cyber Detective – Digital Crime Investigation',
-      kn: 'ಸೈಬರ್ ಡಿಟೆಕ್ಟಿವ್ – ಡಿಜಿಟಲ್ ಕ್ರೈಮ್ ತನಿಖೆ',
-      hi: 'साइबर डिटेक्टिव – डिजिटल क्राइम इन्वेस्टीगेशन',
+      en: 'Money Shield',
+      kn: 'ಮನಿ ಶೀಲ್ಡ್',
+      hi: 'मनी शील्ड',
     },
     tagline: {
-      en: 'Investigate virtual crime scenes, collect digital evidence, audit chats & indict fraud rings.',
-      kn: 'ಕ್ರೈಮ್ ಸೀನ್ ತನಿಖೆ ಮಾಡಿ, ಡಿಜಿಟಲ್ ಸಾಕ್ಷ್ಯ ಸಂಗ್ರಹಿಸಿ ಸೈಬರ್ ವಂಚಕರನ್ನು ಬಯಲಿಗೆಳೆಯಿರಿ.',
-      hi: 'वर्चुअल क्राइम सीन की जांच करें, सबूत जुटाएं और साइबर अपराधियों को बेनकाब करें।',
+      en: 'Protect virtual money from fraud—shield-slam UPI traps, duck AnyDesk beams & crush the Fraud Boss Drone.',
+      kn: 'ವಂಚನೆಯಿಂದ ಹಣ ರಕ್ಷಿಸಿ—UPI ಟ್ರ್ಯಾಪ್ ಒಡೆಯಿರಿ, ಲೇಸರ್ ಕೆಳಗೆ ಬಗ್ಗಿ ಬಾಸ್ ಸೋಲಿಸಿ.',
+      hi: 'वर्चुअल पैसे को फ्रॉड से बचाएं—UPI ट्रैप तोड़ें, लेज़र से डक करें और बॉस ड्रोन हराएं।',
     },
     controlsHint: {
-      en: 'Examine Clues & Indict Suspect',
-      kn: 'ಸಾಕ್ಷ್ಯ ಪರಿಶೀಲಿಸಿ ಆರೋಪ ಹೊರಿಸಿ',
-      hi: 'सबूत जांचें और आरोप लगाएं',
+      en: 'A/D Lanes · Space Shield Slam · S Duck Beams',
+      kn: 'A/D ಲೇನ್ · Space ಶೀಲ್ಡ್ ಸ್ಲ್ಯಾಮ್ · S ಬಗ್ಗಿ',
+      hi: 'A/D लेन बदलें · Space शील्ड स्लैम · S डक',
     },
   },
   {
-    id: 'virus-invasion',
-    genre: 'Action',
-    genreLabel: { en: 'Shield Defender', kn: 'ಶೀಲ್ಡ್ ಡಿಫೆಂಡರ್', hi: 'शील्ड डिफेंडर' },
-    gradient: 'from-rose-50 via-red-50 to-orange-50',
-    border: 'border-rose-200',
-    accentText: 'text-rose-600',
-    btnGradient: 'from-rose-500 to-orange-500',
+    id: 'notification-ninja',
+    genre: 'Dojo Slicer',
+    genreLabel: { en: '3D Katana Dojo', kn: '3D ನೋಟಿಫಿಕೇಶನ್ ನಿಂಜಾ', hi: '3D नोटिफिकेशन निंजा' },
+    btnGradient: 'from-fuchsia-500 to-violet-600',
     title: {
-      en: 'Virus Invasion – Shield Defender',
-      kn: 'ವೈರಸ್ ಇನ್ವೇಷನ್ – ಶೀಲ್ಡ್ ಡಿಫೆಂಡರ್',
-      hi: 'वायरस इनवेजन – शील्ड डिफेंडर',
+      en: 'Notification Ninja',
+      kn: 'ನೋಟಿಫಿಕೇಶನ್ ನಿಂಜಾ',
+      hi: 'नोटिफिकेशन निंजा',
     },
     tagline: {
-      en: 'Defend your digital network against waves of malware using shields, lasers & EMP blasts!',
-      kn: 'ಶೀಲ್ಡ್, ಲೇಸರ್ ಮತ್ತು EMP ಬಳಸಿ ಮಾಲ್‌ವೇರ್ ದಾಳಿಯಿಂದ ನೆಟ್‌ವರ್ಕ್ ರಕ್ಷಿಸಿ!',
-      hi: 'शील्ड, लेज़र और EMP से अपने डिजिटल नेटवर्क को वायरस से बचाएं!',
+      en: 'Catch scam notifications—swipe to cleave flying spam cards in two while dodging malware bombs & triggering Cryo Slow-Mo.',
+      kn: 'ಹಾರುವ ಸ್ಕ್ಯಾಮ್ ಅಲರ್ಟ್‌ಗಳನ್ನು ಸ್ವೈಪ್ ಮಾಡಿ ಕತ್ತರಿಸಿ—ಮಾಲ್‌ವೇರ್ ಬಾಂಬ್ ತಪ್ಪಿಸಿ.',
+      hi: 'उड़ते स्कैम नोटिफिकेशन को स्वाइप करके काटें—मैलवेयर बम से बचें और क्रायो स्लो-मो पाएं।',
     },
     controlsHint: {
-      en: 'Tap Viruses & Deploy Shields',
-      kn: 'ವೈರಸ್ ನಾಶಪಡಿಸಿ ಶೀಲ್ಡ್ ಸಕ್ರಿಯಗೊಳಿಸಿ',
-      hi: 'वायरस नष्ट करें और शील्ड लगाएं',
+      en: 'Swipe / Drag Across Red Alerts · Avoid Malware Bombs',
+      kn: 'ಕೆಂಪು ಅಲರ್ಟ್ ಮೇಲೆ ಸ್ವೈಪ್ ಮಾಡಿ · ಬಾಂಬ್ ತಪ್ಪಿಸಿ',
+      hi: 'लाल अलर्ट पर स्वाइप करें · बम से बचें',
+    },
+  },
+  {
+    id: 'qr-guardian',
+    genre: 'QR Plaza',
+    genreLabel: { en: '3D Patrol & Scanner', kn: '3D ಕ್ಯೂಆರ್ ಗಾರ್ಡಿಯನ್', hi: '3D QR प्लाज़ा' },
+    btnGradient: 'from-teal-500 to-cyan-500',
+    title: {
+      en: 'QR Guardian',
+      kn: 'ಕ್ಯೂಆರ್ ಗಾರ್ಡಿಯನ್',
+      hi: 'QR गार्जियन',
+    },
+    tagline: {
+      en: 'Identify dangerous QR codes—patrol a 3D market, dodge jammer drones, cut redirect hijack hooks & seal traps.',
+      kn: 'ಅಪಾಯಕಾರಿ ಕ್ಯೂಆರ್ ಕೋಡ್ ಪತ್ತೆಹಚ್ಚಿ—ಜ್ಯಾಮರ್ ಡ್ರೋನ್ ತಪ್ಪಿಸಿ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ.',
+      hi: 'खतरनाक QR कोड पहचानें—जैमर ड्रोन से बचें, रीडायरेक्ट हुक काटें और ट्रैप सील करें।',
+    },
+    controlsHint: {
+      en: 'WASD Move · Space Scan · F Cut Hook · Q/E Audit',
+      kn: 'WASD ನಡೆ · Space ಸ್ಕ್ಯಾನ್ · F ಹುಕ್ ಕಟ್ · Q/E',
+      hi: 'WASD चलें · Space स्कैन · F हुक काटें · Q/E',
     },
   },
 ];
 
 export const ARCADE_UI = {
   arcadeTitle: {
-    en: 'CyberShield Interactive Games',
-    kn: 'ಸೈಬರ್‌ಶೀಲ್ಡ್ ಸಂವಾದಾತ್ಮಕ ಆಟಗಳು',
-    hi: 'साइबरशील्ड इंटरैक्टिव गेम्स',
+    en: 'CyberShield 3D Anti-Scam Game Zone',
+    kn: 'ಸೈಬರ್‌ಶೀಲ್ಡ್ 3D ಆ್ಯಂಟಿ-ಸ್ಕ್ಯಾಮ್ ಗೇಮ್ ವಲಯ',
+    hi: 'साइबरशील्ड 3D एंटी-स्कैम गेम ज़ोन',
   },
   arcadeSubtitle: {
-    en: 'Master cybersecurity through 4 immersive, fully playable challenges with adjustable difficulty.',
-    kn: '4 ಅತ್ಯಾಕರ್ಷಕ ಆಟಗಳೊಂದಿಗೆ ಸೈಬರ್ ಭದ್ರತೆಯನ್ನು ಕರಗತ ಮಾಡಿಕೊಳ್ಳಿ.',
-    hi: '4 रोमांचक गेम्स के साथ साइबर सुरक्षा में महारत हासिल करें।',
+    en: 'Five 3D cyber-defense missions featuring Low, Medium & High tiers with unique obstacles and winning celebrations.',
+    kn: 'ಪ್ರತಿ ಹಂತದಲ್ಲಿ ಹೊಸ ಅಡೆತಡೆಗಳು ಮತ್ತು 3D ವಿಜಯೋತ್ಸವದೊಂದಿಗೆ 5 ಸಂವಾದಾತ್ಮಕ 3D ಆಟಗಳು.',
+    hi: 'हर लेवल में नई चुनौतियों, बाधाओं और 3D सेलिब्रेशन के साथ 5 इंटरैक्टिव 3D गेम्स।',
   },
-  backToGames: { en: 'Back to Games', kn: 'ಆಟಗಳಿಗೆ ಹಿಂತಿರುಗಿ', hi: 'गेम्स पर वापस' },
-  playNow: { en: 'Play Now', kn: 'ಈಗ ಆಡಿ', hi: 'अभी खेलें' },
+  backToGames: { en: 'Back to Game Zone', kn: 'ಗೇಮ್ ವಲಯಕ್ಕೆ ಹಿಂತಿರುಗಿ', hi: 'गेम ज़ोन पर वापस' },
+  playNow: { en: 'Play 3D Game', kn: '3D ಆಟ ಆಡಿ', hi: '3D गेम खेलें' },
   coins: { en: 'Coins', kn: 'ನಾಣ್ಯಗಳು', hi: 'कॉइन्स' },
-  level: { en: 'Level', kn: 'ಹಂತ', hi: 'स्तर' },
   achievements: { en: 'Trophies', kn: 'ಟ್ರೋಫಿಗಳು', hi: 'ट्रॉफ़ी' },
   soundOn: { en: 'SFX On', kn: 'ಧ್ವನಿ ಆನ್', hi: 'साउंड ऑन' },
-  soundOff: { en: 'Muted', kn: 'ಮ್ಯೂಟ್', hi: 'ಮ್ಯೂಟ್' },
-  allGenres: { en: 'All Games', kn: 'ಎಲ್ಲಾ ಆಟಗಳು', hi: 'सभी गेम्स' },
+  soundOff: { en: 'Muted', kn: 'ಮ್ಯೂಟ್', hi: 'म्यूट' },
+  allGenres: { en: 'All 5 Games', kn: 'ಎಲ್ಲಾ 5 ಆಟಗಳು', hi: 'सभी 5 गेम्स' },
 };

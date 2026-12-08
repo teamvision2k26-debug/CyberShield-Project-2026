@@ -54,6 +54,7 @@ import {
   speakMultilingualText,
 } from '../utils/speechService';
 import { HighlightedThreatText } from '../components/scanner/HighlightedThreatText';
+import { QrCodeScannerPanel } from '../components/scanner/QrCodeScannerPanel';
 import { CyberAuroraBackground } from '../components/scanner/CyberAuroraBackground';
 import { GAMING_SCAM_TYPES, type GamingScamTypeItem } from '../data/gamingScams';
 import cyberShieldLockImg from '../assets/images/cyber_shield_lock_1796048102907.jpg';
@@ -1836,105 +1837,17 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
 
                   {/* 2. QR CODE SCANNER */}
                   {activeTool === 'qr' && (
-                    <div className="relative z-10 space-y-3 animate-fadeIn">
-                      <h2 className="text-xs font-extrabold text-cyan-100 tracking-wide">
-                        QR Code Safety Scanner
-                      </h2>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <label className="flex flex-col items-center justify-center p-4 rounded-2xl border-2 border-dashed border-cyan-400/35 bg-[#03091E]/90 hover:border-cyan-300/75 hover:bg-[#061133]/90 hover:shadow-[0_0_20px_rgba(34,211,238,0.18)] transition-all cursor-pointer text-center gap-1.5">
-                          <Upload className="w-5 h-5 text-cyan-300" />
-                          <span className="text-xs font-bold text-white">
-                            Upload QR Code Image
-                          </span>
-                          <span className="text-[11px] text-slate-400">PNG, JPG, or WebP</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleQrFileUpload}
-                            className="hidden"
-                          />
-                        </label>
-
-                        <div className="flex flex-col items-center justify-center p-4 rounded-2xl border border-violet-400/30 bg-[#03091E]/90 hover:border-violet-300/60 transition-all text-center gap-1.5 shadow-[inset_0_2px_8px_rgba(0,0,0,0.5)]">
-                          {!cameraActive ? (
-                            <>
-                              <Camera className="w-5 h-5 text-violet-300" />
-                              <button
-                                type="button"
-                                onClick={handleStartQrCamera}
-                                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 via-blue-600 to-cyan-500 hover:from-violet-500 hover:to-cyan-400 text-white text-xs font-bold shadow-[0_4px_14px_rgba(139,92,246,0.35)] cursor-pointer transition-all"
-                              >
-                                Scan with Camera
-                              </button>
-                              <span className="text-[11px] text-slate-400">
-                                Point camera at printed or screen QR
-                              </span>
-                            </>
-                          ) : (
-                            <div className="w-full space-y-2">
-                              <video
-                                ref={videoRef}
-                                className="w-full h-32 object-cover rounded-xl bg-slate-950"
-                                muted
-                                playsInline
-                              />
-                              <button
-                                type="button"
-                                onClick={stopQrCamera}
-                                className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                              >
-                                Stop Camera
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {qrPreviewUrl && (
-                        <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#03091E]/90 border border-cyan-400/30">
-                          <img
-                            src={qrPreviewUrl}
-                            alt="Uploaded QR preview"
-                            className="w-14 h-14 rounded-lg object-contain bg-white border border-white/20"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-bold text-cyan-300 uppercase">
-                              Decoded QR Content
-                            </div>
-                            <p
-                              className={`text-xs font-mono break-all ${
-                                qrDecodeStatus === 'error' ? 'text-rose-300' : 'text-slate-200'
-                              }`}
-                            >
-                              {qrDecodedText ||
-                                (qrDecodeStatus === 'error'
-                                  ? 'Unreadable or invalid QR code'
-                                  : 'Scanning image...')}
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-cyan-100 mb-1">
-                          Decoded QR Link / URI (or paste manually)
-                        </label>
-                        <div className="rounded-2xl p-[1px] bg-gradient-to-br from-cyan-400/35 via-blue-500/25 to-violet-500/35 focus-within:from-cyan-300 focus-within:to-violet-400 transition-all">
-                          <input
-                            type="text"
-                            value={qrDecodedText}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              setQrDecodedText(next);
-                              setQrDecodeStatus(next.trim() ? 'decoded' : 'idle');
-                            }}
-                            placeholder="https://... or upi://pay?pa=..."
-                            className="w-full px-3.5 py-2.5 rounded-[15px] bg-[#03091E]/95 text-xs font-mono text-white placeholder:text-slate-400/80 focus:outline-none shadow-[inset_0_2px_10px_rgba(0,0,0,0.65)]"
-                          />
-                        </div>
-                      </div>
-                    </div>
+                    <QrCodeScannerPanel
+                      selectedInputLang={selectedInputLang}
+                      fallbackLanguage={language}
+                      scamCategoryFocus={scamCategoryFocus}
+                      onOpenSafetyGuide={openSafetyGuide}
+                      onRecordScan={async (scanRes) => {
+                        if (!privateMode) {
+                          await addScanResult(scanRes);
+                        }
+                      }}
+                    />
                   )}
 
                   {/* 3. WEBSITE SAFETY CHECKER */}
@@ -2032,105 +1945,109 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     </div>
                   )}
 
-                  {/* SMALL ELEGANT DETECTION BADGES */}
-                  <div className="relative z-10 flex flex-wrap items-center gap-2 pt-0.5">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-500/10 border border-cyan-400/30 text-[10px] font-semibold text-cyan-200 shadow-[0_2px_10px_rgba(6,182,212,0.12)] whitespace-nowrap">
-                      <Globe className="w-3 h-3 text-cyan-300 shrink-0" />
-                      <span>URL Detection</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-blue-500/10 border border-blue-400/30 text-[10px] font-semibold text-blue-200 shadow-[0_2px_10px_rgba(59,130,246,0.12)] whitespace-nowrap">
-                      <Zap className="w-3 h-3 text-blue-300 shrink-0" />
-                      <span>Urgency Analysis</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-violet-500/12 border border-violet-400/35 text-[10px] font-semibold text-violet-200 shadow-[0_2px_10px_rgba(139,92,246,0.14)] whitespace-nowrap">
-                      <UserCheck className="w-3 h-3 text-violet-300 shrink-0" />
-                      <span>Impersonation Check</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/10 border border-sky-400/30 text-[10px] font-semibold text-sky-200 shadow-[0_2px_10px_rgba(56,189,248,0.12)] whitespace-nowrap">
-                      <IndianRupee className="w-3 h-3 text-sky-300 shrink-0" />
-                      <span>Payment Risk</span>
-                    </span>
-                  </div>
-
-                  {/* REAL-TIME LIVE PRE-SCAN INDICATORS */}
-                  {liveCues.length > 0 && (
-                    <div className="relative z-10 p-3 rounded-xl bg-cyan-500/10 border border-cyan-400/30 flex flex-wrap items-center gap-2 text-xs text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.12)]">
-                      <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                      <span className="font-bold">Live Preview:</span>
-                      {liveCues.map((cue, idx) => (
-                        <span key={idx} className="font-medium">
-                          {cue}
-                          {idx < liveCues.length - 1 ? ' · ' : ''}
+                  {activeTool !== 'qr' && (
+                    <>
+                      {/* SMALL ELEGANT DETECTION BADGES */}
+                      <div className="relative z-10 flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-500/10 border border-cyan-400/30 text-[10px] font-semibold text-cyan-200 shadow-[0_2px_10px_rgba(6,182,212,0.12)] whitespace-nowrap">
+                          <Globe className="w-3 h-3 text-cyan-300 shrink-0" />
+                          <span>URL Detection</span>
                         </span>
-                      ))}
-                    </div>
-                  )}
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-blue-500/10 border border-blue-400/30 text-[10px] font-semibold text-blue-200 shadow-[0_2px_10px_rgba(59,130,246,0.12)] whitespace-nowrap">
+                          <Zap className="w-3 h-3 text-blue-300 shrink-0" />
+                          <span>Urgency Analysis</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-violet-500/12 border border-violet-400/35 text-[10px] font-semibold text-violet-200 shadow-[0_2px_10px_rgba(139,92,246,0.14)] whitespace-nowrap">
+                          <UserCheck className="w-3 h-3 text-violet-300 shrink-0" />
+                          <span>Impersonation Check</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/10 border border-sky-400/30 text-[10px] font-semibold text-sky-200 shadow-[0_2px_10px_rgba(56,189,248,0.12)] whitespace-nowrap">
+                          <IndianRupee className="w-3 h-3 text-sky-300 shrink-0" />
+                          <span>Payment Risk</span>
+                        </span>
+                      </div>
 
-                  {error && (
-                    <div
-                      role="alert"
-                      className="relative z-10 p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2"
-                    >
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
-                      <span>{error}</span>
-                    </div>
-                  )}
-
-                  {/* FOOTER ACTIONS: CLEAR + PRIVACY PROTECTED INDICATOR + CHECK FOR SCAM */}
-                  <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-cyan-400/15">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setResult(null);
-                          setError(null);
-                          setMessageText('');
-                          setWebsiteUrl('');
-                          setEmailBody('');
-                          setEmailSender('');
-                          setQrDecodedText('');
-                          setQrPreviewUrl(null);
-                          setQrDecodeStatus('idle');
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-white/5 border border-white/10 hover:text-white hover:bg-white/10 hover:border-cyan-400/35 transition-all cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Clear</span>
-                      </button>
-
-                      {/* Subtle Privacy Protected Indicator */}
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300/90">
-                        <Lock className="w-3 h-3 text-cyan-300 shrink-0" />
-                        <span>Privacy Protected</span>
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={handleAnalyzeActiveTool}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 text-white font-extrabold text-xs shadow-[0_8px_24px_rgba(34,211,238,0.35),0_4px_14px_rgba(124,58,237,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] hover:shadow-[0_12px_32px_rgba(34,211,238,0.48),0_6px_18px_rgba(139,92,246,0.4)] hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {isLoading ? (
-                        <>
-                          <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                          <span>{loadingStep || 'Scanning...'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <ScanSearch className="w-3.5 h-3.5" />
-                          <span>Check for Scam</span>
-                        </>
+                      {/* REAL-TIME LIVE PRE-SCAN INDICATORS */}
+                      {liveCues.length > 0 && (
+                        <div className="relative z-10 p-3 rounded-xl bg-cyan-500/10 border border-cyan-400/30 flex flex-wrap items-center gap-2 text-xs text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.12)]">
+                          <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                          <span className="font-bold">Live Preview:</span>
+                          {liveCues.map((cue, idx) => (
+                            <span key={idx} className="font-medium">
+                              {cue}
+                              {idx < liveCues.length - 1 ? ' · ' : ''}
+                            </span>
+                          ))}
+                        </div>
                       )}
-                    </button>
-                  </div>
+
+                      {error && (
+                        <div
+                          role="alert"
+                          className="relative z-10 p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs sm:text-sm text-rose-200 flex items-start gap-2"
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+                          <span>{error}</span>
+                        </div>
+                      )}
+
+                      {/* FOOTER ACTIONS: CLEAR + PRIVACY PROTECTED INDICATOR + CHECK FOR SCAM */}
+                      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-cyan-400/15">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResult(null);
+                              setError(null);
+                              setMessageText('');
+                              setWebsiteUrl('');
+                              setEmailBody('');
+                              setEmailSender('');
+                              setQrDecodedText('');
+                              setQrPreviewUrl(null);
+                              setQrDecodeStatus('idle');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-white/5 border border-white/10 hover:text-white hover:bg-white/10 hover:border-cyan-400/35 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Clear</span>
+                          </button>
+
+                          {/* Subtle Privacy Protected Indicator */}
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300/90">
+                            <Lock className="w-3 h-3 text-cyan-300 shrink-0" />
+                            <span>Privacy Protected</span>
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isLoading}
+                          onClick={handleAnalyzeActiveTool}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 hover:from-cyan-400 hover:via-blue-500 hover:to-violet-500 text-white font-extrabold text-xs shadow-[0_8px_24px_rgba(34,211,238,0.35),0_4px_14px_rgba(124,58,237,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] hover:shadow-[0_12px_32px_rgba(34,211,238,0.48),0_6px_18px_rgba(139,92,246,0.4)] hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {isLoading ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                              <span>{loadingStep || 'Scanning...'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <ScanSearch className="w-3.5 h-3.5" />
+                              <span>Check for Scam</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
 
 
             {/* ANALYSIS RESULT CARD + RISK METER + SUSPICIOUS ELEMENT HIGHLIGHTING (SHOWS ON SCAN) */}
-            {result && (
+            {activeTool !== 'qr' && result && (
               <div
                 ref={resultSectionRef}
                 dir={result.detectedLanguage?.rtl ? 'rtl' : 'ltr'}

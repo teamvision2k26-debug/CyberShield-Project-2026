@@ -8,15 +8,17 @@ import type {
   GameAttemptRecord,
 } from '../types';
 import { TRANSLATIONS, type TranslationDictionary } from '../i18n/translations';
-import { 
-  isFirebaseConfigured, 
-  getStoredLocalUser, 
-  saveStoredLocalUser, 
-  getScanHistory, 
-  saveScanHistory, 
+import {
+  isFirebaseConfigured,
+  getStoredLocalUser,
+  saveStoredLocalUser,
+  getScanHistory,
+  saveScanHistory,
   updateQuizMetrics,
   syncSeenQuizIdsFromDb,
-  auth
+  getOrCreateUserProfile,
+  incrementUserScanCount,
+  auth,
 } from '../services/firebase';
 import { loadQuizRotationState } from '../utils/quizEngine';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
@@ -129,15 +131,23 @@ const DEMO_DEFAULT_USER: UserProfile = {
   strongTopics: [],
 };
 
+function isAuthenticatedProfile(profile: UserProfile | null): boolean {
+  return Boolean(profile && profile.uid && profile.uid !== 'local-user-guest');
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentPage, setCurrentPage] = useState<string>('home');
+  const [initialStoredUser] = useState<UserProfile | null>(() => getStoredLocalUser());
+  const [currentPage, setCurrentPage] = useState<string>(() =>
+    isAuthenticatedProfile(initialStoredUser) ? 'home' : 'home'
+  );
   const [isFirebase, setIsFirebase] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(() => !isFirebaseConfigured());
   const [user, setUser] = useState<UserProfile | null>(() => {
-    return getStoredLocalUser() || DEMO_DEFAULT_USER;
+    return initialStoredUser || DEMO_DEFAULT_USER;
   });
   const [scanHistory, setScanHistory] = useState<ScamScanResult[]>([]);
   const [activity, setActivity] = useState<ActivityStoragePayload>(() =>
-    loadActivityState((getStoredLocalUser() || DEMO_DEFAULT_USER).uid)
+    loadActivityState((initialStoredUser || DEMO_DEFAULT_USER).uid)
   );
   const [targetGuideId, setTargetGuideId] = useState<string | null>(null);
   const [selectedScanForModal, setSelectedScanForModal] = useState<ScamScanResult | null>(null);
@@ -178,42 +188,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsFirebase(configured);
 
     if (configured && auth) {
-      const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      let active = true;
+      const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+        if (!active) return;
+
         if (firebaseUser) {
-          const profile: UserProfile = {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email || 'user@example.com',
-            displayName: firebaseUser.displayName || 'Cyber Guardian',
-            createdAt: Date.now(),
-            stats: {
-              totalQuizzesAttempted: 0,
-              totalQuestionsAnswered: 0,
-              correctAnswers: 0,
-              accuracyPercentage: 0,
-              scamsScanned: 0,
-              threatReadinessLevel: 'Cyber Recruit (Level 1)',
-            },
-            weakTopics: [],
-            strongTopics: [],
-          };
-          setUser(profile);
-          saveStoredLocalUser(profile);
+          const isVerified =
+            firebaseUser.emailVerified === true ||
+            firebaseUser.providerData.some((p) => p.providerId === 'google.com');
+
+          if (isVerified) {
+            try {
+              const profile = await getOrCreateUserProfile(firebaseUser);
+              if (active) {
+                setUser(profile);
+                saveStoredLocalUser(profile);
+              }
+            } catch (err) {
+              console.error('Failed to restore user profile:', err);
+            }
+          }
+        } else {
+          const cached = getStoredLocalUser();
+          if (cached && !cached.uid.startsWith('local-')) {
+            saveStoredLocalUser(null);
+            setUser(null);
+            setScanHistory([]);
+            setActivity(EMPTY_ACTIVITY);
+            setCurrentPage('login');
+          }
+        }
+        if (active) {
+          setAuthReady(true);
         }
       });
-      return () => unsubscribe();
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    } else {
+      setAuthReady(true);
     }
   }, []);
 
-  // Load history, activity state, and sync seen quiz questions on mount or user change
+  // Keep authenticated users directly on the Home page instead of login/entry pages
   useEffect(() => {
+    if (
+      isAuthenticatedProfile(user) &&
+      (currentPage === 'login' ||
+        currentPage === 'signup' ||
+        currentPage === 'auth')
+    ) {
+      setCurrentPage('home');
+    }
+  }, [user, currentPage]);
+
+  // Load history, activity state, and sync seen quiz questions once Auth is ready or user changes
+  useEffect(() => {
+    if (!authReady) return;
+    let active = true;
     const loadHistory = async () => {
-      const history = await getScanHistory(user?.uid);
-      setScanHistory(history);
       setActivity(loadActivityState(user?.uid));
-      await syncSeenQuizIdsFromDb(user?.uid);
+      try {
+        const history = await getScanHistory(user?.uid);
+        if (active) {
+          setScanHistory(history);
+        }
+      } catch (err) {
+        console.error('Failed to load scan history:', err);
+      }
+      try {
+        await syncSeenQuizIdsFromDb(user?.uid);
+      } catch (err) {
+        console.error('Failed to sync quiz history:', err);
+      }
     };
-    loadHistory();
-  }, [user?.uid]);
+    void loadHistory();
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, authReady]);
 
   const markGuideCompleted = useCallback(
     (guideId: string) => {
@@ -283,20 +337,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const addScanResult = async (scan: ScamScanResult) => {
-    await saveScanHistory(scan, user?.uid);
-    setScanHistory(prev => [scan, ...prev]);
+    setScanHistory((prev) => [scan, ...prev]);
+    try {
+      await saveScanHistory(scan, user?.uid);
+    } catch (err) {
+      console.error('Failed to persist scan history to cloud:', err);
+    }
 
-    // Increment user's scan count
     if (user) {
-      const updated: UserProfile = {
-        ...user,
-        stats: {
-          ...user.stats,
-          scamsScanned: (user.stats.scamsScanned || 0) + 1,
-        },
-      };
-      setUser(updated);
-      saveStoredLocalUser(updated);
+      try {
+        const updated = await incrementUserScanCount(user);
+        setUser(updated);
+      } catch (err) {
+        console.error('Failed to sync scan counter:', err);
+      }
     }
   };
 
@@ -308,8 +362,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     if (!user) return;
     const seenIds = loadQuizRotationState(user.uid).seenQuestionIds;
-    const updated = await updateQuizMetrics(user, correct, total, topicScores, attemptId, seenIds);
-    setUser(updated);
+    try {
+      const updated = await updateQuizMetrics(user, correct, total, topicScores, attemptId, seenIds);
+      setUser(updated);
+    } catch (err) {
+      console.error('Failed to sync quiz stats to cloud:', err);
+    }
   };
 
   const loginUser = (profile: UserProfile) => {
@@ -321,9 +379,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isFirebase && auth) {
       await signOut(auth).catch(() => {});
     }
-    setUser(null);
     saveStoredLocalUser(null);
-    setCurrentPage('home');
+    setUser(null);
+    setScanHistory([]);
+    setActivity(EMPTY_ACTIVITY);
+    setSelectedScanForModal(null);
+    setCurrentPage('login');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (

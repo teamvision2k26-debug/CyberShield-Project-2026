@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
@@ -12,6 +12,7 @@ import {
   getLocalizedScamCopy,
 } from './server/languageUtils';
 import { getPaginatedAwarenessVideos } from './server/awarenessVideosCatalog';
+import { parseQrPayload } from './src/utils/qrPayloadParser';
 
 dotenv.config();
 
@@ -56,20 +57,28 @@ app.get('/api/awareness-videos', (req: Request, res: Response) => {
   }
 });
 
-// Initialize GoogleGenAI client if API key is present
+// Shared GoogleGenAI client singleton for connection reuse & low latency
+let cachedGenAiClient: GoogleGenAI | null = null;
+let cachedGenAiKey: string | undefined;
+let hydrogenQuotaCooldownUntil = 0;
+
 const getGenAIClient = () => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedGenAiClient || cachedGenAiKey !== apiKey) {
+    cachedGenAiKey = apiKey;
+    cachedGenAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedGenAiClient;
 };
 
 // Scam Analysis Endpoint (Auto-detects any language or uses requested language)
@@ -962,12 +971,25 @@ function splitTtsChunks(rawText: string, maxLen = 175): string[] {
   return chunks;
 }
 
-// Multilingual Text-to-Speech Endpoint (English, Kannada, Hindi)
+// Multilingual Text-to-Speech Endpoint (Supports en, kn, hi and additional ISO language codes)
 app.post('/api/tts', async (req: Request, res: Response) => {
   try {
     const { text, language } = req.body || {};
     const rawLang = typeof language === 'string' && language.trim() ? language.trim() : 'en';
-    const langInfo = getLanguageInfo(rawLang, 'high');
+    const baseLang = rawLang.toLowerCase().split(/[-_]/)[0];
+    const knownLang = getLanguageInfo(rawLang, 'high');
+    const langInfo =
+      baseLang === 'en' || baseLang === 'kn' || baseLang === 'hi'
+        ? knownLang
+        : {
+            code: baseLang.slice(0, 5),
+            name: baseLang,
+            nativeName: baseLang,
+            bcp47: rawLang.includes('-') ? rawLang : baseLang,
+            ttsCode: baseLang.slice(0, 5),
+            rtl: baseLang === 'ar' || baseLang === 'ur' || baseLang === 'he',
+            confidence: 'high' as const,
+          };
 
     if (!text || typeof text !== 'string' || !text.trim()) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
@@ -984,7 +1006,7 @@ app.post('/api/tts', async (req: Request, res: Response) => {
     const ai = getGenAIClient();
     if (ai && chunks.join(' ').length <= 1200) {
       try {
-        const langInstruction = `Speak naturally and clearly in ${langInfo.name} (${langInfo.bcp47}) with accurate native pronunciation.`;
+        const langInstruction = `Speak naturally and clearly in language code "${langInfo.bcp47}" with accurate native pronunciation.`;
 
         const response = await ai.models.generateContent({
           model: 'gemini-3.8-flash-lite-tts',
@@ -1086,8 +1108,8 @@ app.post('/api/transcribe', async (req: Request, res: Response) => {
 
     const hintText =
       languageHint && languageHint !== 'auto'
-        ? `Transcribe the spoken audio accurately in ${getLanguageInfo(String(languageHint)).name}. Preserve the native script (English, Kannada, or Hindi). Return only the transcribed text.`
-        : 'Transcribe the spoken audio accurately in English, Kannada, or Hindi using its native script. Return only the transcribed text.';
+        ? `Transcribe the spoken audio accurately in the language "${String(languageHint)}". Preserve the original native script accurately. Return only the transcribed text.`
+        : 'Transcribe the spoken audio accurately in its original spoken language and native script (any language). Return only the transcribed text.';
 
     const response = await ai.models.generateContent({
       model: 'gemini-3.5-transcribe',
@@ -1113,18 +1135,37 @@ app.post('/api/transcribe', async (req: Request, res: Response) => {
   }
 });
 
-// Dedicated Cybersecurity AI Assistant Endpoint (Strictly Cybersecurity-Restricted)
+// Dedicated Cybersecurity AI Assistant Endpoint (Strictly Cybersecurity-Restricted, Multimodal, Any-Language)
 app.post('/api/cyber-assistant', async (req: Request, res: Response) => {
   try {
-    const { message, history, language } = req.body || {};
-    if (!message || typeof message !== 'string' || !message.trim()) {
-      res.status(400).json({ error: 'Please enter a cybersecurity question.' });
+    const {
+      message,
+      history,
+      language,
+      imageBase64,
+      imageMimeType,
+      isFollowUpOnImage,
+    } = req.body || {};
+
+    const hasImage =
+      typeof imageBase64 === 'string' && imageBase64.trim().length > 20;
+    const cleanMessage =
+      typeof message === 'string' ? message.trim() : '';
+
+    if (!cleanMessage && !hasImage) {
+      res.status(400).json({
+        error: 'Please enter a cybersecurity question or upload a screenshot to analyze.',
+      });
       return;
     }
 
-    const cleanMessage = message.trim();
-    if (cleanMessage.length > 2000) {
-      res.status(400).json({ error: 'Question must be under 2,000 characters.' });
+    if (cleanMessage.length > 3000) {
+      res.status(400).json({ error: 'Question must be under 3,000 characters.' });
+      return;
+    }
+
+    if (hasImage && imageBase64.length > 9_000_000) {
+      res.status(400).json({ error: 'Uploaded image is too large. Please keep screenshots under 6 MB.' });
       return;
     }
 
@@ -1137,17 +1178,17 @@ app.post('/api/cyber-assistant', async (req: Request, res: Response) => {
       return;
     }
 
+    const requestedLang =
+      typeof language === 'string' && language.trim() ? language.trim() : 'auto';
     const uiLang: 'en' | 'kn' | 'hi' =
-      language === 'kn' || language === 'hi' ? language : 'en';
-    const detectedUserLang = detectLanguageFromText(cleanMessage, uiLang);
-    const targetLang =
-      detectedUserLang.code === 'kn' || detectedUserLang.code === 'hi' || detectedUserLang.code === 'en'
-        ? detectedUserLang
-        : getLanguageInfo(uiLang, 'high');
+      requestedLang === 'kn' || requestedLang === 'hi' ? requestedLang : 'en';
+    const detectedUserLang = cleanMessage
+      ? detectLanguageFromText(cleanMessage, uiLang)
+      : getLanguageInfo(uiLang, 'high');
 
     const safeHistory: Array<{ role: 'user' | 'assistant'; text: string }> = Array.isArray(history)
       ? history
-          .slice(-8)
+          .slice(-10)
           .filter(
             (m: any) =>
               m &&
@@ -1157,82 +1198,202 @@ app.post('/api/cyber-assistant', async (req: Request, res: Response) => {
           )
           .map((m: any) => ({
             role: m.role === 'assistant' ? 'assistant' : 'user',
-            text: m.text.trim().slice(0, 1200),
+            text: m.text.trim().slice(0, 1400),
           }))
       : [];
+
+    const effectivePrompt =
+      cleanMessage ||
+      (hasImage
+        ? 'Analyze this uploaded screenshot (SMS, WhatsApp, email, URL, QR code, or payment request) for cybersecurity & scam risk.'
+        : '');
 
     const conversationTranscript = safeHistory.length
       ? `${safeHistory
           .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
-          .join('\n')}\nUser: ${cleanMessage}`
-      : `User: ${cleanMessage}`;
+          .join('\n')}\nUser: ${effectivePrompt}`
+      : `User: ${effectivePrompt}`;
 
-    const langLabel = `${targetLang.name} (${targetLang.nativeName})`;
+    const langDirective =
+      requestedLang && requestedLang !== 'auto'
+        ? `User preference code is "${requestedLang}". IMPORTANT: If the user's latest message is clearly written in another language (Spanish, French, Tamil, Telugu, Malayalam, Marathi, Bengali, Kannada, Hindi, Arabic, German, etc.), ALWAYS respond in the exact same language as the user's latest message. Otherwise respond in "${requestedLang}".`
+        : `Automatically detect the exact language and script of the user's latest message (or image text if only an image is sent) and write ALL output text fields (reply, topicCategory, indicators labels, safetyTips, instantProtectionSteps, followUpSuggestions) in that exact same language.`;
 
-    const assistantConfig = {
-      systemInstruction: `You are CyberShield AI Assistant, a dedicated, beginner-friendly cybersecurity expert supporting English, Kannada (ಕನ್ನಡ), and Hindi (हिन्दी).
+    const baseSystemInstruction = `You are CyberShield AI Assistant, a fast, accurate cybersecurity & scam-prevention expert supporting all languages.
+
+${langDirective}
 
 ALLOWED TOPICS ONLY:
-- Scam and fraud prevention (UPI scams, banking fraud, Instagram/WhatsApp/Facebook/Telegram/YouTube/Snapchat scams, gaming scams, online shopping scams, job scams, AI/deepfake scams)
-- Phishing and suspicious messages, links, QR codes, emails, or calls
-- Social media security and privacy settings
-- Password hygiene, passkeys, and multi-factor authentication (2FA)
-- Online privacy and personal data protection
-- Cyber threats, malware, ransomware, and APK/remote-access app awareness
-- Digital safety and safe browsing habits
-- Cyber incident response (immediate steps if hacked/scammed, freezing bank cards, reporting to India Cybercrime Helpline 1930 or cybercrime.gov.in)
+- Scam prevention (UPI/payment fraud, fake calls, KYC/bank impersonation, social media, job, gaming & shopping scams)
+- Phishing messages, links, QR codes, uploaded screenshots, emails, or calls
+- Passwords, 2FA, privacy, malware/APK awareness, and cyber incident reporting (Helpline 1930 / cybercrime.gov.in)
 
-STRICT TOPIC RESTRICTION:
-If the user's question is NOT related to cybersecurity, online safety, scams, digital privacy, or cyber incident response (for example: cooking recipes, sports scores, general school math/history homework, entertainment/movies, weather, general non-security coding, relationship advice, etc.), you MUST set isCybersecurityTopic = false and politely explain in ${langLabel} that CyberShield AI Assistant is strictly restricted to cybersecurity topics, then invite them to ask a cybersecurity or online safety question. Do NOT answer the off-topic question even partially.
+STRICT RULES FOR ACCURACY & HONESTY:
+1. Read the user's exact question and conversation history carefully; give a specific, directly relevant answer (never generic or repeated boilerplate).
+2. NEVER fabricate or guess URLs, phone numbers, registration statuses, or facts just to reply quickly. If something cannot be verified from the input or screenshot alone, explicitly say it cannot be verified and explain how the user can verify it safely.
+3. Keep the main reply crisp (2 to 4 clear, non-repetitive sentences) for fast reading.
+4. Off-topic rule: If the prompt AND screenshot are unrelated to cybersecurity/scams/online safety, set isCybersecurityTopic = false, scamRiskScore = 0, riskVerdict = "INFO", indicators = [], safetyTips = [], instantProtectionSteps = [], followUpSuggestions = [], and politely explain in the user's language that you only cover cybersecurity and scam defense.
 
-RESPONSE STYLE:
-- Keep explanations concise (3 to 5 clear sentences), jargon-free, practical, and beginner-friendly.
-- Never claim you performed a live external website/account scan unless the user runs the CyberShield Scam Checker tools.
-- Include 2 to 4 concrete safetyTips in ${langLabel} when isCybersecurityTopic is true (or empty array if off-topic).`,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          isCybersecurityTopic: {
-            type: Type.BOOLEAN,
-            description: 'True only if the question is related to cybersecurity, scams, digital privacy, or online safety.',
-          },
-          topicCategory: {
-            type: Type.STRING,
-            description: 'Short cybersecurity category label in target language, or "Off-Topic".',
-          },
-          reply: {
-            type: Type.STRING,
-            description: 'Clear, beginner-friendly answer or polite off-topic refusal in target language.',
-          },
-          safetyTips: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: '2 to 4 practical action steps in target language (empty array if off-topic).',
+SCORING:
+- Educational question: scamRiskScore 0-10, riskVerdict "INFO"
+- Verified safe payload: 0-24 "SAFE"; Borderline: 25-54 "CAUTION"; Likely scam: 55-79 "SUSPICIOUS"; Clear fraud/malware/UPI trap: 80-100 "HIGH_RISK".
+- Fill 2-4 concise indicators ("safe"|"suspicious"), 2-4 instantProtectionSteps, 2-3 contextual followUpSuggestions, detectedLanguageCode (ISO 639-1), and detectedLanguageName.`;
+
+    const responseSchemaConfig = {
+      type: Type.OBJECT,
+      properties: {
+        isCybersecurityTopic: { type: Type.BOOLEAN },
+        topicCategory: { type: Type.STRING },
+        reply: { type: Type.STRING },
+        detectedLanguageCode: { type: Type.STRING },
+        detectedLanguageName: { type: Type.STRING },
+        scamRiskScore: { type: Type.INTEGER },
+        riskVerdict: { type: Type.STRING },
+        indicators: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              status: { type: Type.STRING },
+            },
+            required: ['label', 'status'],
           },
         },
-        required: ['isCybersecurityTopic', 'topicCategory', 'reply', 'safetyTips'],
+        safetyTips: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        instantProtectionSteps: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        followUpSuggestions: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
       },
+      required: [
+        'isCybersecurityTopic',
+        'topicCategory',
+        'reply',
+        'detectedLanguageCode',
+        'scamRiskScore',
+        'riskVerdict',
+        'indicators',
+        'safetyTips',
+        'instantProtectionSteps',
+        'followUpSuggestions',
+      ],
     };
 
-    const assistantContents = `Respond strictly in ${langLabel} to the latest user message.\n\nConversation:\n${conversationTranscript}`;
+    const allowedMime =
+      typeof imageMimeType === 'string' &&
+      /^image\/(png|jpeg|jpg|webp|gif)$/i.test(imageMimeType.trim())
+        ? imageMimeType.trim().toLowerCase() === 'image/jpg'
+          ? 'image/jpeg'
+          : imageMimeType.trim().toLowerCase()
+        : 'image/png';
+
+    const promptBodyText = `${
+      hasImage
+        ? isFollowUpOnImage
+          ? '[Context: Follow-up question about attached screenshot.]\n'
+          : '[Context: Attached screenshot for scam inspection.]\n'
+        : ''
+    }${conversationTranscript}`;
+
+    const assistantContents = hasImage
+      ? {
+          parts: [
+            {
+              inlineData: {
+                mimeType: allowedMime,
+                data: imageBase64.replace(/^data:[^;]+;base64,/, '').trim(),
+              },
+            },
+            { text: promptBodyText },
+          ],
+        }
+      : promptBodyText;
+
+    const invokeModel = async (
+      modelName: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite',
+      maxAttempts: number
+    ) => {
+      const thinkingLevel =
+        modelName === 'gemini-3.1-flash-lite'
+          ? ThinkingLevel.MINIMAL
+          : ThinkingLevel.LOW;
+      let lastErr: any = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+        }
+        try {
+          return await ai.models.generateContent({
+            model: modelName,
+            contents: assistantContents,
+            config: {
+              systemInstruction: baseSystemInstruction,
+              thinkingConfig: { thinkingLevel },
+              responseMimeType: 'application/json',
+              responseSchema: responseSchemaConfig,
+            },
+          });
+        } catch (err: any) {
+          lastErr = err;
+          const msg = String(err?.message || '');
+          const code = typeof err?.status === 'number' ? err.status : 0;
+          const isQuota =
+            code === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+          const transient =
+            code === 500 ||
+            code === 502 ||
+            code === 503 ||
+            code === 504 ||
+            /503|UNAVAILABLE|high demand|overloaded/i.test(msg);
+          if (isQuota || (transient && modelName === 'gemini-4-hydrogen')) {
+            if (modelName === 'gemini-4-hydrogen') {
+              hydrogenQuotaCooldownUntil = Date.now() + 45_000;
+            }
+            throw err;
+          }
+          if (!transient) throw err;
+        }
+      }
+      throw lastErr;
+    };
+
+    const nowMs = Date.now();
+    const skipHydrogen = nowMs < hydrogenQuotaCooldownUntil;
+    const modelOrder: Array<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'> =
+      skipHydrogen
+        ? ['gemini-3.1-flash-lite']
+        : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+
     let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: assistantContents,
-        config: assistantConfig,
-      });
-    } catch (primaryErr: any) {
-      const msg = String(primaryErr?.message || '');
-      const isQuota =
-        primaryErr?.status === 429 || /429|RESOURCE_EXHAUSTED|rate[- ]?limit|quota/i.test(msg);
-      if (!isQuota) throw primaryErr;
-      response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: assistantContents,
-        config: assistantConfig,
-      });
+    let lastError: any = null;
+    for (const candidateModel of modelOrder) {
+      try {
+        response = await invokeModel(candidateModel, candidateModel === 'gemini-3.1-flash-lite' ? 2 : 1);
+        if (response) break;
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || '');
+        const code = typeof err?.status === 'number' ? err.status : 0;
+        const recoverable =
+          code === 429 ||
+          code === 500 ||
+          code === 502 ||
+          code === 503 ||
+          code === 504 ||
+          /429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|quota/i.test(msg);
+        if (!recoverable) throw err;
+      }
+    }
+    if (!response) {
+      throw lastError || new Error('Unable to obtain AI response right now.');
     }
 
     const rawText = (response.text ?? '').trim();
@@ -1241,7 +1402,7 @@ RESPONSE STYLE:
       .replace(/```\s*$/i, '')
       .trim();
     const jsonMatch = cleanedJson.match(/\{[\s\S]*\}/);
-    let parsed: Record<string, unknown> = {};
+    let parsed: Record<string, any> = {};
     if (jsonMatch) {
       try {
         parsed = JSON.parse(jsonMatch[0]);
@@ -1261,22 +1422,86 @@ RESPONSE STYLE:
       return;
     }
 
+    const rawScore = Number(parsed.scamRiskScore);
+    const scamRiskScore = Number.isFinite(rawScore)
+      ? Math.max(0, Math.min(100, Math.round(rawScore)))
+      : 0;
+
+    const validVerdicts = new Set(['SAFE', 'CAUTION', 'SUSPICIOUS', 'HIGH_RISK', 'INFO']);
+    const rawVerdict = String(parsed.riskVerdict || '').toUpperCase().trim();
+    const riskVerdict = validVerdicts.has(rawVerdict)
+      ? rawVerdict
+      : scamRiskScore >= 60
+        ? 'HIGH_RISK'
+        : scamRiskScore >= 30
+          ? 'SUSPICIOUS'
+          : scamRiskScore > 0
+            ? 'SAFE'
+            : 'INFO';
+
+    const respLangCode =
+      typeof parsed.detectedLanguageCode === 'string' && parsed.detectedLanguageCode.trim()
+        ? parsed.detectedLanguageCode.trim().toLowerCase().slice(0, 8)
+        : detectedUserLang.code;
+    const respLangName =
+      typeof parsed.detectedLanguageName === 'string' && parsed.detectedLanguageName.trim()
+        ? parsed.detectedLanguageName.trim()
+        : detectedUserLang.name;
+
+    const indicators = Array.isArray(parsed.indicators)
+      ? parsed.indicators
+          .filter((item: any) => item && typeof item.label === 'string' && item.label.trim())
+          .slice(0, 6)
+          .map((item: any) => ({
+            label: String(item.label).trim(),
+            status: String(item.status).toLowerCase() === 'suspicious' ? 'suspicious' : 'safe',
+          }))
+      : [];
+
+    const safetyTips = Array.isArray(parsed.safetyTips)
+      ? parsed.safetyTips.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 4)
+      : [];
+
+    const instantProtectionSteps = Array.isArray(parsed.instantProtectionSteps)
+      ? parsed.instantProtectionSteps
+          .filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+          .slice(0, 4)
+      : safetyTips;
+
+    const followUpSuggestions = Array.isArray(parsed.followUpSuggestions)
+      ? parsed.followUpSuggestions
+          .filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+          .slice(0, 3)
+      : [];
+
     res.json({
       isCybersecurityTopic:
         typeof parsed.isCybersecurityTopic === 'boolean' ? parsed.isCybersecurityTopic : true,
       topicCategory: typeof parsed.topicCategory === 'string' ? parsed.topicCategory : 'Cybersecurity',
       reply,
-      safetyTips: Array.isArray(parsed.safetyTips)
-        ? parsed.safetyTips.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 4)
-        : [],
-      detectedLanguage: targetLang,
+      scamRiskScore,
+      riskVerdict,
+      indicators,
+      safetyTips,
+      instantProtectionSteps,
+      followUpSuggestions,
+      detectedLanguage: {
+        code: respLangCode,
+        name: respLangName,
+        nativeName: respLangName,
+        bcp47: respLangCode.includes('-') ? respLangCode : respLangCode,
+        ttsCode: respLangCode.split('-')[0],
+        rtl: respLangCode.startsWith('ar') || respLangCode.startsWith('ur') || respLangCode.startsWith('he'),
+        confidence: 'high',
+      },
     });
   } catch (err: any) {
     console.error('Cyber assistant error:', err);
     let rawMsg = String(err?.message || '');
     let upstreamCode = typeof err?.status === 'number' ? err.status : undefined;
     try {
-      const parsedErr = JSON.parse(rawMsg);
+      const jsonIdx = rawMsg.indexOf('{');
+      const parsedErr = JSON.parse(jsonIdx >= 0 ? rawMsg.slice(jsonIdx) : rawMsg);
       if (parsedErr?.error?.message) rawMsg = String(parsedErr.error.message);
       if (typeof parsedErr?.error?.code === 'number') upstreamCode = parsedErr.error.code;
     } catch {
@@ -1288,7 +1513,18 @@ RESPONSE STYLE:
       /429|RESOURCE_EXHAUSTED|rate[- ]?limit|quota/i.test(rawMsg);
     if (isRateLimit) {
       res.status(429).json({
-        error: 'The AI assistant is temporarily busy due to API rate limits. Please wait a minute and try your question again.',
+        error: 'The AI assistant is temporarily busy due to API rate limits. Please wait a moment and try again.',
+        detail: rawMsg.slice(0, 240),
+      });
+      return;
+    }
+
+    const isHighDemand =
+      upstreamCode === 503 ||
+      /503|UNAVAILABLE|high demand|overloaded/i.test(rawMsg);
+    if (isHighDemand) {
+      res.status(503).json({
+        error: 'The AI service is temporarily experiencing high demand. Please wait a moment and tap Retry.',
         detail: rawMsg.slice(0, 240),
       });
       return;
@@ -1299,6 +1535,412 @@ RESPONSE STYLE:
       error: rawMsg
         ? `Cybersecurity AI Assistant error: ${rawMsg.slice(0, 240)}`
         : 'Cybersecurity AI Assistant could not complete the request. Please try again.',
+    });
+  }
+});
+
+// Multi-Format QR Code Security Analysis Endpoint
+app.post('/api/analyze-qr', async (req: Request, res: Response) => {
+  try {
+    const { rawPayload, language, fallbackLanguage, scamCategoryHint } = req.body || {};
+    if (!rawPayload || typeof rawPayload !== 'string' || !rawPayload.trim()) {
+      res.status(400).json({ error: 'Decoded QR payload is empty or invalid.' });
+      return;
+    }
+
+    const payload = rawPayload.trim();
+    if (payload.length > 8000) {
+      res.status(400).json({ error: 'QR payload exceeds maximum length of 8,000 characters.' });
+      return;
+    }
+
+    const parsedQr = parseQrPayload(payload);
+    const reqLang = typeof language === 'string' && language.trim() ? language.trim() : 'auto';
+    const fbLang = typeof fallbackLanguage === 'string' && fallbackLanguage.trim() ? fallbackLanguage.trim() : 'en';
+    const detectedLang =
+      reqLang === 'auto'
+        ? detectLanguageFromText(parsedQr.textForAnalysis || payload, fbLang)
+        : getLanguageInfo(reqLang, 'high');
+    const localCopy = getLocalizedScamCopy(detectedLang.code);
+
+    const warningSigns: string[] = [];
+    const safeIndicators: string[] = [];
+    const safetySuggestions = new Set<string>();
+    const flaggedTokens = new Set<string>();
+    let score = 6;
+    let category = parsedQr.formatLabel;
+    let explanation = '';
+    let relatedGuideId: string | undefined;
+
+    // 1. Inspect any URLs inside the QR code (target URL, redirect param, embedded UPI url, email/SMS/vCard links)
+    const urlTextForCheck = parsedQr.urlsToInspect.length > 0 ? parsedQr.urlsToInspect.join(' ') : '';
+    const urlSummary = urlTextForCheck
+      ? await analyzeUrlsInText(urlTextForCheck, { skipLiveCheck: false })
+      : null;
+
+    const urlDetails = (urlSummary?.findings || []).map((f) => ({
+      rawUrl: f.rawUrl,
+      normalizedUrl: f.normalizedUrl,
+      hostname: f.hostname,
+      protocol: f.protocol,
+      isShortener: f.isShortener,
+      redirectChain: f.redirectChain,
+      resolvedDestinationUrl: f.resolvedDestinationUrl,
+      redirectStatus: f.redirectStatus,
+      impersonatedBrand: f.impersonatedBrand,
+      isOfficialTrustedDomain: f.isOfficialTrustedDomain,
+      liveReputation: f.liveReputation,
+      liveThreatTypes: f.liveThreatTypes,
+    }));
+
+    if (urlSummary && urlSummary.findings.length > 0) {
+      for (const f of urlSummary.findings) {
+        if (!f.isValidFormat) {
+          score = Math.max(score, 52);
+          warningSigns.push(`Malformed or suspicious URL structure detected (${f.rawUrl}).`);
+          flaggedTokens.add(f.rawUrl);
+        }
+        if (f.liveReputation === 'malicious') {
+          score = Math.max(score, 92);
+          warningSigns.push(`Live threat intelligence flagged ${f.hostname} (${f.liveThreatTypes.join(', ')}).`);
+          flaggedTokens.add(f.hostname || f.rawUrl);
+          relatedGuideId = 'guide-phishing';
+        }
+        if (f.impersonatedBrand) {
+          score = Math.max(score, 84);
+          const reasonLabel =
+            f.impersonationReason === 'misleading_subdomain'
+              ? 'misleading subdomain spoofing'
+              : f.impersonationReason === 'typosquatting'
+                ? 'lookalike typosquatting domain'
+                : 'unauthorized brand keyword in domain';
+          warningSigns.push(`Possible ${f.impersonatedBrand} impersonation via ${reasonLabel} (${f.hostname}).`);
+          flaggedTokens.add(f.hostname);
+          relatedGuideId = 'guide-phishing';
+        }
+        if (f.isIpAddress) {
+          score = Math.max(score, 74);
+          warningSigns.push(`QR link points directly to a raw IP address (${f.hostname}) instead of a verified domain.`);
+          flaggedTokens.add(f.hostname);
+        }
+        if (f.isPunycode) {
+          score = Math.max(score, 72);
+          warningSigns.push(`Internationalized Punycode domain (${f.hostname}) may disguise homograph lookalike characters.`);
+          flaggedTokens.add(f.hostname);
+        }
+        if (f.hasCredentialAtSymbol) {
+          score = Math.max(score, 78);
+          warningSigns.push('URL contains an "@" credential obfuscation symbol to mask the real destination host.');
+          flaggedTokens.add(f.rawUrl);
+        }
+        if (f.hasDangerousExtension) {
+          score = Math.max(score, 86);
+          warningSigns.push('QR code triggers a direct executable or APK file download—common in banking spyware scams.');
+          flaggedTokens.add(f.rawUrl);
+          relatedGuideId = 'guide-malware';
+        }
+        if (f.hasCredentialHarvestingPath || f.hasGenericBankPhishCue) {
+          score = Math.max(score, 78);
+          warningSigns.push(`Phishing login/KYC/credential path detected in URL (${f.hostname}).`);
+          flaggedTokens.add(f.hostname);
+          relatedGuideId = 'guide-phishing';
+        }
+        if (f.hasFakePrizeSlug) {
+          score = Math.max(score, 76);
+          warningSigns.push('URL contains fake reward, lottery, or prize-claim bait.');
+          flaggedTokens.add(f.hostname);
+        }
+        if (f.isShortener) {
+          if (f.redirectStatus === 'resolved_malicious') {
+            score = Math.max(score, 86);
+            warningSigns.push(
+              `Shortened QR link (${f.hostname}) redirects to a high-risk destination (${f.resolvedDestinationUrl || 'hidden'}).`
+            );
+          } else if (f.redirectStatus === 'resolved_official') {
+            safeIndicators.push(
+              `Shortened QR link (${f.hostname}) resolved safely to official domain ${f.resolvedDestinationUrl}.`
+            );
+          } else {
+            score = Math.max(score, 44);
+            warningSigns.push(
+              `Shortened URL (${f.hostname}) hides its final destination${
+                f.resolvedDestinationUrl ? ` (${f.resolvedDestinationUrl})` : ' and could not be verified'
+              }.`
+            );
+          }
+          flaggedTokens.add(f.hostname);
+        } else if (f.hasRedirectParam || f.resolvedDestinationUrl) {
+          if (f.redirectStatus === 'resolved_malicious') {
+            score = Math.max(score, 84);
+            warningSigns.push(
+              `Embedded redirect sends users to a suspicious target (${f.resolvedDestinationUrl || f.embeddedRedirectTarget}).`
+            );
+          } else if (f.redirectStatus !== 'resolved_official') {
+            score = Math.max(score, 42);
+            warningSigns.push(
+              `Redirect parameter forwards users to an unverified external target (${
+                f.resolvedDestinationUrl || f.embeddedRedirectTarget || 'unknown'
+              }).`
+            );
+          }
+        }
+        if (f.protocol === 'http:') {
+          score = Math.max(score + 12, 32);
+          warningSigns.push(`Unencrypted HTTP connection (${f.hostname}) exposes submitted data in plain text.`);
+        }
+        if (!f.isOfficialTrustedDomain && f.hasSuspiciousTld) {
+          score = Math.max(score, 46);
+          warningSigns.push(`Domain uses a high-abuse top-level domain (${f.hostname}).`);
+          flaggedTokens.add(f.hostname);
+        }
+        if (!f.isOfficialTrustedDomain && f.hasSuspiciousParamsOrPath && !f.hasCredentialHarvestingPath) {
+          score = Math.max(score, 42);
+          warningSigns.push(`Suspicious verification or lure keywords appear in URL (${f.hostname}).`);
+        }
+        if (
+          f.isOfficialTrustedDomain &&
+          f.protocol !== 'http:' &&
+          f.liveReputation !== 'malicious' &&
+          !f.hasDangerousExtension
+        ) {
+          safeIndicators.push(`Matches recognized official/trusted domain (${f.hostname}) over HTTPS.`);
+        } else if (f.isValidFormat && !f.isOfficialTrustedDomain && warningSigns.length === 0) {
+          score = Math.max(score, 28);
+          warningSigns.push(
+            `External third-party domain (${f.hostname}) could not be verified as an official portal; confirm authenticity before entering personal or payment info.`
+          );
+        }
+      }
+      if (score >= 45) {
+        safetySuggestions.add('Do not enter passwords, OTPs, card numbers, or KYC details on this page.');
+        safetySuggestions.add('Open the official brand website or mobile app directly instead of trusting the QR redirect.');
+      }
+    }
+
+    // 2. Format-specific risk analysis
+    if (parsedQr.format === 'UPI_PAYMENT' && parsedQr.upi) {
+      const upi = parsedQr.upi;
+      const knownHandles = new Set([
+        'oksbi', 'okhdfcbank', 'okicici', 'okaxis', 'ybl', 'ibl', 'axl', 'paytm',
+        'ptyes', 'ptsbi', 'pthdfc', 'ptaxis', 'sbi', 'upi', 'icici', 'hdfcbank',
+        'axisbank', 'kotak', 'apl', 'rapl', 'fbl', 'indus', 'yesbank', 'bandhan',
+        'federal', 'barodampay', 'mahb', 'cnrb', 'unionbank', 'pnb', 'ikwik',
+        'pingpay', 'jio', 'airtel', 'freecharge', 'slice', 'jupiteraxis', 'naviaxis',
+        'superyes', 'hdfcbankjd', 'yespay', 'idfcbank', 'postbank', 'cbin', 'sib',
+      ]);
+
+      if (upi.action === 'collect' || upi.action === 'mandate') {
+        score = Math.max(score, 82);
+        category = 'UPI Payment Collection Scam';
+        warningSigns.push(
+          `QR encodes a UPI "${upi.action.toUpperCase()}" request—authorizing it debits your bank account or creates an auto-debit mandate.`
+        );
+        safetySuggestions.add('Cancel immediately if someone sent this QR claiming you will receive money, a refund, or a prize.');
+        relatedGuideId = 'guide-upi-scams';
+      }
+
+      if (upi.payeeAddress) {
+        const normalizedVpa = upi.payeeAddress.toLowerCase();
+        const vpaValid = /^[a-z0-9.\-_]{2,64}@[a-z0-9]{2,32}$/.test(normalizedVpa);
+        if (!vpaValid) {
+          score = Math.max(score, 62);
+          warningSigns.push(`Invalid UPI address syntax (${upi.payeeAddress}).`);
+          flaggedTokens.add(upi.payeeAddress);
+        } else {
+          const [localPart, handle] = normalizedVpa.split('@');
+          const handleRecognized = knownHandles.has(handle);
+          if (!handleRecognized) {
+            score = Math.max(score, 44);
+            warningSigns.push(`Uncommon or unrecognized UPI PSP bank handle (@${handle}) requires manual verification.`);
+            flaggedTokens.add(`@${handle}`);
+          } else {
+            safeIndicators.push(`Recognized NPCI UPI bank handle (@${handle}) with valid VPA syntax.`);
+          }
+
+          const scamKeywords = [
+            'kyc', 'refund', 'cashback', 'prize', 'lottery', 'winner', 'reward',
+            'helpline', 'customercare', 'support', 'verify', 'unblock', 'collect',
+            'customs', 'police', 'rbi', 'pmcare', 'army', 'olx', 'claim', 'bonus',
+          ];
+          const combinedLower = `${localPart} ${(upi.payeeName || '').toLowerCase()} ${(upi.note || '').toLowerCase()}`;
+          const matched = scamKeywords.filter((kw) => combinedLower.includes(kw));
+          if (matched.length > 0) {
+            score = Math.max(score, 78);
+            category = 'UPI Fraud / Impersonation QR';
+            warningSigns.push(`Suspicious scam or impersonation keyword(s) found in payment QR: ${matched.join(', ')}.`);
+            matched.forEach((m) => flaggedTokens.add(m));
+            relatedGuideId = 'guide-upi-scams';
+          }
+
+          if (
+            Boolean(upi.amount && Number(upi.amount) > 0) &&
+            /(reward|prize|lottery|winner|cashback|refund|gift|claim|bonus|lucky)/i.test(combinedLower)
+          ) {
+            score = Math.max(score, 85);
+            category = 'UPI Pay-to-Receive Trap';
+            warningSigns.push(
+              `Pre-filled outgoing payment of ₹${upi.amount} paired with prize/refund bait—scanning sends money out of your account.`
+            );
+            relatedGuideId = 'guide-upi-scams';
+          }
+        }
+      } else if (upi.action === 'emvco') {
+        safeIndicators.push('Structured BharatQR / EMVCo merchant QR payload detected.');
+      } else {
+        score = Math.max(score, 58);
+        warningSigns.push('UPI payment QR is missing a valid payee VPA (pa) parameter.');
+      }
+
+      safetySuggestions.add('Verify the registered beneficiary name and exact amount inside your UPI app before entering your PIN.');
+      safetySuggestions.add('Remember: you NEVER need to scan a QR code or enter your UPI PIN to receive money or refunds.');
+    } else if (parsedQr.format === 'WIFI' && parsedQr.wifi) {
+      const enc = (parsedQr.wifi.encryption || 'OPEN').toUpperCase();
+      if (enc === 'NOPASS' || enc === 'OPEN' || enc === 'WEP') {
+        score = Math.max(score, 48);
+        warningSigns.push(`Wi-Fi QR uses ${enc === 'WEP' ? 'weak WEP' : 'unencrypted Open'} security, exposing traffic to eavesdropping.`);
+        safetySuggestions.add('Avoid banking, UPI payments, or password logins on open public Wi-Fi; confirm the SSID with staff.');
+      } else {
+        score = Math.max(score, 12);
+        safeIndicators.push(`Uses encrypted ${enc} Wi-Fi authentication.`);
+        safetySuggestions.add('Confirm the Wi-Fi network name matches an official sign from the venue before connecting.');
+      }
+    } else if (parsedQr.format === 'PHONE') {
+      if (parsedQr.ussdSuspected) {
+        score = Math.max(score, 88);
+        category = 'Malicious USSD / Call-Forwarding QR';
+        warningSigns.push(
+          'QR encodes a USSD / MMI dialer command (e.g. *21* call forwarding), which can divert your OTP calls or SMS to attackers.'
+        );
+        safetySuggestions.add('Do NOT press dial or execute USSD codes from unknown QR posters or flyers.');
+      } else {
+        const dialNum = parsedQr.extractedFields[0]?.value || '';
+        if (/^(\+92|\+234|\+880|\+371|\+881|\+882)/.test(dialNum.replace(/\s+/g, ''))) {
+          score = Math.max(score, 52);
+          warningSigns.push('Phone QR dials an international prefix frequently abused in support/impersonation scams.');
+        } else {
+          safeIndicators.push('Standard telephone dialer QR with no hidden USSD forwarding command.');
+        }
+        safetySuggestions.add('Verify the phone number against the official company website before placing a call.');
+      }
+    } else if (parsedQr.format === 'APP_LINK') {
+      const scheme = parsedQr.suspiciousUriScheme || 'intent';
+      if (scheme === 'javascript' || scheme === 'data') {
+        score = Math.max(score, 92);
+        category = 'Executable Script / Data URI QR';
+        warningSigns.push(`Dangerous "${scheme}:" payload can execute malicious browser scripts or deceptive fake pages.`);
+      } else {
+        score = Math.max(score, 46);
+        warningSigns.push(`Deep-link QR (${scheme}://) attempts to launch an external app or installer directly.`);
+      }
+      safetySuggestions.add('Never install APKs or unknown apps launched from QR codes; use official app stores only.');
+    }
+
+    // 3. Hybrid scam text check for Text / SMS / Email / vCard / mixed notes
+    if (
+      parsedQr.format === 'TEXT' ||
+      parsedQr.format === 'SMS' ||
+      parsedQr.format === 'EMAIL' ||
+      parsedQr.format === 'VCARD'
+    ) {
+      const textScan = await analyzeMessageHybrid({
+        content: parsedQr.raw,
+        contentType:
+          parsedQr.format === 'SMS'
+            ? 'SMS'
+            : parsedQr.format === 'EMAIL'
+              ? 'Email'
+              : 'General',
+        language: reqLang,
+        fallbackLanguage: fbLang,
+        scamCategoryHint: typeof scamCategoryHint === 'string' ? scamCategoryHint : undefined,
+        aiClient: getGenAIClient(),
+      });
+      if (textScan.riskScore > score) {
+        score = textScan.riskScore;
+      }
+      for (const w of textScan.warningSigns) {
+        if (!warningSigns.includes(w)) warningSigns.push(w);
+      }
+      for (const tok of textScan.suspiciousKeywords) {
+        flaggedTokens.add(tok);
+      }
+      for (const s of textScan.safetyActions) {
+        safetySuggestions.add(s);
+      }
+      if (textScan.explanation && score >= 25) {
+        explanation = textScan.explanation;
+      }
+      if (textScan.messageCategory && score >= 25) {
+        category = textScan.messageCategory;
+      }
+      if (textScan.recommendationDetails?.relatedGuideId) {
+        relatedGuideId = textScan.recommendationDetails.relatedGuideId;
+      }
+    }
+
+    const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
+    const verdict: 'Safe' | 'Suspicious' | 'High Risk' =
+      clampedScore >= 60 ? 'High Risk' : clampedScore >= 25 ? 'Suspicious' : 'Safe';
+    const riskLevel =
+      verdict === 'High Risk' ? 'High Risk' : verdict === 'Suspicious' ? 'Medium Risk' : 'Low Risk';
+
+    if (verdict !== 'Safe') {
+      // Never present false reassurance when suspicious or high-risk signals exist
+      safeIndicators.length = 0;
+    } else if (safeIndicators.length === 0) {
+      safeIndicators.push(`Standard ${parsedQr.formatLabel} structure with no phishing links or scam keywords detected.`);
+    }
+
+    if (!explanation) {
+      if (verdict === 'High Risk') {
+        explanation =
+          warningSigns[0] ||
+          'High-risk phishing, redirect, or payment fraud indicators were detected inside this QR code. Avoid opening or paying through it.';
+      } else if (verdict === 'Suspicious') {
+        explanation =
+          warningSigns[0] ||
+          'Suspicious or unverified indicators were found in this QR payload. Inspect the extracted destination carefully before proceeding.';
+      } else {
+        explanation = `This ${parsedQr.formatLabel} passed structural, link, and scam-pattern checks with no malicious redirects or phishing indicators found.`;
+      }
+    }
+
+    if (safetySuggestions.size === 0) {
+      if (verdict === 'Safe') {
+        safetySuggestions.add('Always double-check the domain or merchant name on your screen before approving any action.');
+        safetySuggestions.add('Keep CyberShield open to verify unfamiliar QR stickers before scanning them in public places.');
+      } else {
+        safetySuggestions.add('Do not submit credentials, OTPs, or payments through unverified QR destinations.');
+        safetySuggestions.add('Report suspected payment or phishing scams via Cybercrime Helpline 1930 or cybercrime.gov.in.');
+      }
+    }
+
+    res.json({
+      rawPayload: payload,
+      format: parsedQr.format,
+      formatLabel: parsedQr.formatLabel,
+      verdict,
+      riskLevel,
+      riskScore: clampedScore,
+      confidence: clampedScore >= 60 ? 92 : clampedScore >= 25 ? 85 : 88,
+      category,
+      summary: explanation,
+      extractedFields: parsedQr.extractedFields,
+      upi: parsedQr.upi,
+      wifi: parsedQr.wifi,
+      urlDetails,
+      warningSigns,
+      safeIndicators,
+      safetySuggestions: Array.from(safetySuggestions).slice(0, 5),
+      flaggedTokens: Array.from(flaggedTokens),
+      relatedGuideId,
+      detectedLanguage: detectedLang,
+      disclaimer: localCopy.disclaimer,
+    });
+  } catch (err: any) {
+    console.error('QR analyze error:', err);
+    res.status(500).json({
+      error: err?.message || 'Unable to inspect QR code payload. Please try again.',
     });
   }
 });

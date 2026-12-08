@@ -1,0 +1,230 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
+    }
+
+    function isValidUserStats(stats) {
+      return stats is map
+        && stats.keys().hasAll([
+          'totalQuizzesAttempted',
+          'totalQuestionsAnswered',
+          'correctAnswers',
+          'accuracyPercentage',
+          'scamsScanned',
+          'threatReadinessLevel'
+        ])
+        && stats.keys().hasOnly([
+          'totalQuizzesAttempted',
+          'totalQuestionsAnswered',
+          'correctAnswers',
+          'accuracyPercentage',
+          'scamsScanned',
+          'threatReadinessLevel'
+        ])
+        && stats.totalQuizzesAttempted is int && stats.totalQuizzesAttempted >= 0 && stats.totalQuizzesAttempted <= 100000
+        && stats.totalQuestionsAnswered is int && stats.totalQuestionsAnswered >= 0 && stats.totalQuestionsAnswered <= 1000000
+        && stats.correctAnswers is int && stats.correctAnswers >= 0 && stats.correctAnswers <= stats.totalQuestionsAnswered
+        && stats.accuracyPercentage is number && stats.accuracyPercentage >= 0 && stats.accuracyPercentage <= 100
+        && stats.scamsScanned is int && stats.scamsScanned >= 0 && stats.scamsScanned <= 1000000
+        && stats.threatReadinessLevel is string && stats.threatReadinessLevel.size() >= 1 && stats.threatReadinessLevel.size() <= 100;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'createdAt',
+          'updatedAt',
+          'stats',
+          'weakTopics',
+          'strongTopics'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'phoneNumber',
+          'authProvider',
+          'createdAt',
+          'updatedAt',
+          'stats',
+          'weakTopics',
+          'strongTopics',
+          'seenQuestionIds'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
+        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider in ['google', 'password']))
+        && (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0))
+        && data.updatedAt is timestamp
+        && isValidUserStats(data.stats)
+        && isValidStringList(data.weakTopics, 30, 120)
+        && isValidStringList(data.strongTopics, 30, 120)
+        && (!('seenQuestionIds' in data) || isValidStringList(data.seenQuestionIds, 300, 120));
+    }
+
+    function isProfileDetailsAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'displayName',
+        'phoneNumber',
+        'authProvider',
+        'updatedAt'
+      ]);
+    }
+
+    function isLearningStatsSyncAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'stats',
+        'weakTopics',
+        'strongTopics',
+        'seenQuestionIds',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidScanRecord(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'timestamp',
+          'savedAt',
+          'content',
+          'contentType',
+          'riskLevel',
+          'riskScore',
+          'warningSigns',
+          'suspiciousKeywords',
+          'explanation',
+          'safetyActions',
+          'disclaimer'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'timestamp',
+          'savedAt',
+          'content',
+          'contentType',
+          'sender',
+          'riskLevel',
+          'detailedRiskLevel',
+          'riskScore',
+          'messageCategory',
+          'warningSigns',
+          'safeIndicators',
+          'suspiciousKeywords',
+          'explanation',
+          'safetyActions',
+          'disclaimer'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.timestamp is number && data.timestamp > 0
+        && data.savedAt is timestamp
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 10000
+        && data.contentType is string && data.contentType in ['SMS', 'WhatsApp', 'Email', 'URL', 'General']
+        && (!('sender' in data) || (data.sender is string && data.sender.size() <= 256))
+        && data.riskLevel is string && data.riskLevel in ['No Risk', 'Low Risk', 'Medium Risk', 'High Risk', 'Uncertain']
+        && (!('detailedRiskLevel' in data) || (data.detailedRiskLevel is string && data.detailedRiskLevel.size() <= 64))
+        && data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100
+        && (!('messageCategory' in data) || (data.messageCategory is string && data.messageCategory.size() <= 120))
+        && isValidStringList(data.warningSigns, 30, 500)
+        && (!('safeIndicators' in data) || isValidStringList(data.safeIndicators, 30, 500))
+        && isValidStringList(data.suspiciousKeywords, 50, 120)
+        && data.explanation is string && data.explanation.size() <= 4000
+        && isValidStringList(data.safetyActions, 20, 500)
+        && data.disclaimer is string && data.disclaimer.size() <= 500;
+    }
+
+    match /users/{userId} {
+      // Strictly owner-only read to isolate user PII (email, phoneNumber)
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isProfileDetailsAction() || isLearningStatsSyncAction());
+
+      allow delete: if false;
+
+      match /scans/{scanId} {
+        allow get: if isValidId(userId)
+          && isValidId(scanId)
+          && isOwner(userId);
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(scanId)
+          && isValidScanRecord(incoming())
+          && incoming().savedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(scanId)
+          && existing().ownerUid == request.auth.uid;
+      }
+    }
+  }
+}
