@@ -26,7 +26,10 @@ service cloud.firestore {
     function isVerifiedUser() {
       return isSignedIn() && (
         request.auth.token.email_verified == true ||
-        (request.auth.token.firebase is map && request.auth.token.firebase.sign_in_provider == 'google') ||
+        (request.auth.token.firebase is map && (
+          request.auth.token.firebase.sign_in_provider == 'google' ||
+          request.auth.token.firebase.sign_in_provider == 'google.com'
+        )) ||
         request.auth.token.provider_id == 'google.com'
       );
     }
