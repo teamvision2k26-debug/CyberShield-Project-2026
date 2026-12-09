@@ -212,6 +212,220 @@
         "safetyActions",
         "disclaimer"
       ]
+    },
+    "GameLevelProgress": {
+      "title": "GameLevelProgress",
+      "description": "Per-game level progression and permanently unlocked levels for an authenticated player.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "enum": ["game-cyber-world", "game-malware-arena", "game-money-rescue", "game-data-core"],
+          "description": "CyberShield 3D game identifier matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Owner Firebase Auth UID matching parent user document."
+        },
+        "highestUnlockedLevel": {
+          "type": "number",
+          "description": "Highest permanently unlocked level number (1 to 4)."
+        },
+        "completedLevels": {
+          "type": "array",
+          "description": "Sorted list of completed level numbers (1 to 4)."
+        },
+        "bestScore": {
+          "type": "number",
+          "description": "Highest score recorded across levels for this game."
+        },
+        "levelScores": {
+          "type": "array",
+          "description": "Fixed 4-element list of best scores for Level 1 through Level 4."
+        },
+        "levelStars": {
+          "type": "array",
+          "description": "Fixed 4-element list of best star ratings (0 to 3) for Level 1 through Level 4."
+        },
+        "lastPlayedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when progress was last saved."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when game progress record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when game progress record was last updated."
+        }
+      },
+      "required": [
+        "gameId",
+        "ownerUid",
+        "highestUnlockedLevel",
+        "completedLevels",
+        "bestScore",
+        "levelScores",
+        "levelStars",
+        "lastPlayedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameStatsRecord": {
+      "title": "GameStatsRecord",
+      "description": "Unlimited-level per-game progression, difficulty wins, streaks, and earned achievement badges.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "enum": ["game-cyber-world", "game-malware-arena", "game-money-rescue", "game-data-core"],
+          "description": "CyberShield 3D game identifier matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Owner Firebase Auth UID matching parent user document."
+        },
+        "highestUnlockedLevel": {
+          "type": "number",
+          "description": "Highest permanently unlocked level number (1 or higher, unlimited)."
+        },
+        "levelsCompleted": {
+          "type": "number",
+          "description": "Total distinct levels completed in this game (never decreases)."
+        },
+        "bestScore": {
+          "type": "number",
+          "description": "Best single-run or cumulative level score in this game."
+        },
+        "totalPoints": {
+          "type": "number",
+          "description": "Total XP accumulated across levels in this game."
+        },
+        "easyWins": {
+          "type": "number",
+          "description": "Count of victories on Easy mode."
+        },
+        "mediumWins": {
+          "type": "number",
+          "description": "Count of victories on Medium mode."
+        },
+        "hardWins": {
+          "type": "number",
+          "description": "Count of victories on Hard mode."
+        },
+        "currentStreak": {
+          "type": "number",
+          "description": "Current consecutive level win streak."
+        },
+        "bestStreak": {
+          "type": "number",
+          "description": "Best consecutive level win streak achieved."
+        },
+        "badges": {
+          "type": "array",
+          "description": "Bounded list of earned achievement badge IDs."
+        },
+        "lastPlayedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when game stats were last updated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated."
+        }
+      },
+      "required": [
+        "gameId",
+        "ownerUid",
+        "highestUnlockedLevel",
+        "levelsCompleted",
+        "bestScore",
+        "totalPoints",
+        "easyWins",
+        "mediumWins",
+        "hardWins",
+        "currentStreak",
+        "bestStreak",
+        "badges",
+        "lastPlayedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameLeaderboardEntry": {
+      "title": "GameLeaderboardEntry",
+      "description": "Non-PII public leaderboard entry containing player rank metrics and badges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Player Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Public gamer display name."
+        },
+        "totalScore": {
+          "type": "number",
+          "description": "Aggregated CyberShield games score."
+        },
+        "levelsCompleted": {
+          "type": "number",
+          "description": "Total levels cleared across all 4 games."
+        },
+        "highestLevel": {
+          "type": "number",
+          "description": "Highest level reached in any game."
+        },
+        "bestStreak": {
+          "type": "number",
+          "description": "Longest winning streak."
+        },
+        "hardWins": {
+          "type": "number",
+          "description": "Total wins on Hard mode."
+        },
+        "badges": {
+          "type": "array",
+          "description": "Bounded list of earned achievement badge IDs."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Opt-in flag enabling leaderboard listing."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when leaderboard entry was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "totalScore",
+        "levelsCompleted",
+        "highestLevel",
+        "bestStreak",
+        "hardWins",
+        "badges",
+        "isPublic",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -226,6 +440,24 @@
         "$ref": "#/entities/ScamScanRecord"
       },
       "description": "Private scam inspection history records belonging to userId."
+    },
+    "/users/{userId}/gameProgress/{gameId}": {
+      "schema": {
+        "$ref": "#/entities/GameLevelProgress"
+      },
+      "description": "Persistent per-player level unlock state for each CyberShield game."
+    },
+    "/users/{userId}/gameStats/{gameId}": {
+      "schema": {
+        "$ref": "#/entities/GameStatsRecord"
+      },
+      "description": "Unlimited-level per-player game progression, streaks, and badges owned strictly by userId."
+    },
+    "/gameLeaderboard/{userId}": {
+      "schema": {
+        "$ref": "#/entities/GameLeaderboardEntry"
+      },
+      "description": "Non-PII public arcade leaderboard rankings, scores, and achievement badges."
     }
   }
 }

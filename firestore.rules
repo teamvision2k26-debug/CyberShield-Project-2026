@@ -182,6 +182,236 @@ service cloud.firestore {
         && data.disclaimer is string && data.disclaimer.size() <= 500;
     }
 
+    function isValidGameScoreArray(arr) {
+      return arr is list
+        && arr.size() == 4
+        && arr[0] is int && arr[0] >= 0 && arr[0] <= 1000000
+        && arr[1] is int && arr[1] >= 0 && arr[1] <= 1000000
+        && arr[2] is int && arr[2] >= 0 && arr[2] <= 1000000
+        && arr[3] is int && arr[3] >= 0 && arr[3] <= 1000000;
+    }
+
+    function isValidGameStarArray(arr) {
+      return arr is list
+        && arr.size() == 4
+        && arr[0] is int && arr[0] >= 0 && arr[0] <= 3
+        && arr[1] is int && arr[1] >= 0 && arr[1] <= 3
+        && arr[2] is int && arr[2] >= 0 && arr[2] <= 3
+        && arr[3] is int && arr[3] >= 0 && arr[3] <= 3;
+    }
+
+    function isValidCompletedLevelsList(arr) {
+      return arr is list
+        && arr.size() <= 4
+        && (arr.size() == 0 || (arr[0] is int && arr[0] >= 1 && arr[0] <= 4));
+    }
+
+    function isValidGameProgress(data, gameId) {
+      return data.keys().hasAll([
+          'gameId',
+          'ownerUid',
+          'highestUnlockedLevel',
+          'completedLevels',
+          'bestScore',
+          'levelScores',
+          'levelStars',
+          'lastPlayedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'gameId',
+          'ownerUid',
+          'highestUnlockedLevel',
+          'completedLevels',
+          'bestScore',
+          'levelScores',
+          'levelStars',
+          'lastPlayedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.gameId is string
+        && data.gameId == gameId
+        && data.gameId in ['game-cyber-world', 'game-malware-arena', 'game-money-rescue', 'game-data-core']
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.highestUnlockedLevel is int
+        && data.highestUnlockedLevel >= 1
+        && data.highestUnlockedLevel <= 4
+        && isValidCompletedLevelsList(data.completedLevels)
+        && data.highestUnlockedLevel <= data.completedLevels.size() + 1
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 1000000
+        && isValidGameScoreArray(data.levelScores)
+        && isValidGameStarArray(data.levelStars)
+        && data.lastPlayedAt is int && data.lastPlayedAt >= 0
+        && (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isGameProgressUpdateAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'highestUnlockedLevel',
+        'completedLevels',
+        'bestScore',
+        'levelScores',
+        'levelStars',
+        'lastPlayedAt',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidGameStatsRecord(data, gameId) {
+      return data.keys().hasAll([
+          'gameId',
+          'ownerUid',
+          'highestUnlockedLevel',
+          'levelsCompleted',
+          'bestScore',
+          'totalPoints',
+          'easyWins',
+          'mediumWins',
+          'hardWins',
+          'currentStreak',
+          'bestStreak',
+          'badges',
+          'lastPlayedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'gameId',
+          'ownerUid',
+          'highestUnlockedLevel',
+          'levelsCompleted',
+          'bestScore',
+          'totalPoints',
+          'easyWins',
+          'mediumWins',
+          'hardWins',
+          'currentStreak',
+          'bestStreak',
+          'badges',
+          'lastPlayedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.gameId is string
+        && data.gameId == gameId
+        && data.gameId in ['game-cyber-world', 'game-malware-arena', 'game-money-rescue', 'game-data-core']
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.highestUnlockedLevel is int && data.highestUnlockedLevel >= 1 && data.highestUnlockedLevel <= 100000
+        && data.levelsCompleted is int && data.levelsCompleted >= 0 && data.levelsCompleted <= 100000
+        && data.highestUnlockedLevel <= data.levelsCompleted + 1
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 100000000
+        && data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 100000000
+        && data.easyWins is int && data.easyWins >= 0 && data.easyWins <= 100000
+        && data.mediumWins is int && data.mediumWins >= 0 && data.mediumWins <= 100000
+        && data.hardWins is int && data.hardWins >= 0 && data.hardWins <= 100000
+        && data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 100000
+        && data.bestStreak is int && data.bestStreak >= data.currentStreak && data.bestStreak <= 100000
+        && isValidStringList(data.badges, 30, 64)
+        && data.lastPlayedAt is int && data.lastPlayedAt >= 0
+        && (data.createdAt is timestamp || (data.createdAt is int && data.createdAt > 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isGameStatsUpdateAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'highestUnlockedLevel',
+        'levelsCompleted',
+        'bestScore',
+        'totalPoints',
+        'easyWins',
+        'mediumWins',
+        'hardWins',
+        'currentStreak',
+        'bestStreak',
+        'badges',
+        'lastPlayedAt',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'totalScore',
+          'levelsCompleted',
+          'highestLevel',
+          'bestStreak',
+          'hardWins',
+          'badges',
+          'isPublic',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'totalScore',
+          'levelsCompleted',
+          'highestLevel',
+          'bestStreak',
+          'hardWins',
+          'badges',
+          'isPublic',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000000
+        && data.levelsCompleted is int && data.levelsCompleted >= 0 && data.levelsCompleted <= 1000000
+        && data.highestLevel is int && data.highestLevel >= 1 && data.highestLevel <= 100000
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
+        && data.hardWins is int && data.hardWins >= 0 && data.hardWins <= 100000
+        && isValidStringList(data.badges, 30, 64)
+        && data.isPublic is bool && data.isPublic == true
+        && data.updatedAt is timestamp;
+    }
+
+    function isLeaderboardUpdateAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'displayName',
+        'totalScore',
+        'levelsCompleted',
+        'highestLevel',
+        'bestStreak',
+        'hardWins',
+        'badges',
+        'updatedAt'
+      ]);
+    }
+
+    match /gameLeaderboard/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && existing().isPublic == true;
+      allow list: if isSignedIn() && existing().isPublic == true;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().totalScore >= existing().totalScore
+        && incoming().levelsCompleted >= existing().levelsCompleted
+        && incoming().highestLevel >= existing().highestLevel
+        && incoming().updatedAt == request.time
+        && isLeaderboardUpdateAction();
+
+      allow delete: if false;
+    }
+
     match /users/{userId} {
       // Strictly owner-only read to isolate user PII (email, phoneNumber)
       allow get: if isValidId(userId) && isOwner(userId);
@@ -231,6 +461,85 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(scanId)
           && existing().ownerUid == request.auth.uid;
+      }
+
+      match /gameProgress/{gameId} {
+        allow get: if isValidId(userId)
+          && isValidId(gameId)
+          && isOwner(userId);
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameProgress(incoming(), gameId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameProgress(incoming(), gameId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().gameId == existing().gameId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().highestUnlockedLevel >= existing().highestUnlockedLevel
+          && incoming().completedLevels.size() >= existing().completedLevels.size()
+          && incoming().bestScore >= existing().bestScore
+          && isGameProgressUpdateAction()
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow delete: if false;
+      }
+
+      match /gameStats/{gameId} {
+        allow get: if isValidId(userId)
+          && isValidId(gameId)
+          && isOwner(userId);
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameStatsRecord(incoming(), gameId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameStatsRecord(incoming(), gameId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().gameId == existing().gameId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().highestUnlockedLevel >= existing().highestUnlockedLevel
+          && incoming().levelsCompleted >= existing().levelsCompleted
+          && incoming().bestScore >= existing().bestScore
+          && incoming().totalPoints >= existing().totalPoints
+          && incoming().bestStreak >= existing().bestStreak
+          && incoming().badges.size() >= existing().badges.size()
+          && isGameStatsUpdateAction()
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow delete: if false;
       }
     }
   }

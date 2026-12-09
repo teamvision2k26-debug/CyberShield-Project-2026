@@ -67,7 +67,8 @@ export const Navbar: React.FC = () => {
         {/* Center: Essential Navigation Links (Desktop) */}
         <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-semibold">
           {navLinks.map((link) => {
-            const isActive = currentPage === link.id;
+            const isActive =
+              currentPage === link.id || (link.id === 'games' && currentPage.startsWith('game-'));
             return (
               <button
                 key={link.id}
@@ -205,7 +206,8 @@ export const Navbar: React.FC = () => {
       {mobileMenuOpen && (
         <div className="md:hidden border-b border-cyan-400/20 bg-[#080D23]/95 backdrop-blur-xl px-4 pt-3 pb-5 space-y-1.5 shadow-2xl">
           {navLinks.map((link) => {
-            const isActive = currentPage === link.id;
+            const isActive =
+              currentPage === link.id || (link.id === 'games' && currentPage.startsWith('game-'));
             return (
               <button
                 key={link.id}

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { decodeQrFromImageSource, decodeQrFromVideoFrame } from '../utils/qrDecoder';
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,7 +6,6 @@ import {
   BookOpen,
   Bot,
   Briefcase,
-  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -28,7 +26,6 @@ import {
   Pause,
   PhoneCall,
   Play,
-  QrCode,
   Radio,
   RotateCcw,
   ScanSearch,
@@ -38,7 +35,6 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Upload,
   UserCheck,
   Volume2,
   VolumeX,
@@ -54,7 +50,6 @@ import {
   speakMultilingualText,
 } from '../utils/speechService';
 import { HighlightedThreatText } from '../components/scanner/HighlightedThreatText';
-import { QrCodeScannerPanel } from '../components/scanner/QrCodeScannerPanel';
 import { ScoreBreakdownPanel } from '../components/scanner/ScoreBreakdownPanel';
 import { CyberAuroraBackground } from '../components/scanner/CyberAuroraBackground';
 import { GAMING_SCAM_TYPES, type GamingScamTypeItem } from '../data/gamingScams';
@@ -68,7 +63,7 @@ import type {
   ScoreBreakdown,
 } from '../types';
 
-type ToolId = 'message' | 'qr' | 'website' | 'email';
+type ToolId = 'message' | 'website' | 'email';
 type VerdictLabel = 'Safe Indicators' | 'Suspicious' | 'High Risk' | 'Uncertain';
 type VoiceTarget = 'message' | 'email' | 'website';
 type ScamCategoryFocusId = 'social' | 'payments' | 'jobs' | 'banking' | 'links' | 'calls' | 'gaming';
@@ -399,16 +394,11 @@ export const ScamCheckerPage: React.FC = () => {
     t,
   } = useApp();
 
-  // Active Tool (Message, Link, Email, QR Code)
+  // Active Tool (Message, Link, Email)
   const [activeTool, setActiveTool] = useState<ToolId>('message');
 
   // Tool Inputs
   const [messageText, setMessageText] = useState('');
-
-  const [qrDecodedText, setQrDecodedText] = useState('');
-  const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>(null);
-  const [qrDecodeStatus, setQrDecodeStatus] = useState<'idle' | 'decoding' | 'decoded' | 'error'>('idle');
-  const [cameraActive, setCameraActive] = useState(false);
 
   const [websiteUrl, setWebsiteUrl] = useState('');
 
@@ -467,9 +457,6 @@ export const ScamCheckerPage: React.FC = () => {
   const [challengeStats, setChallengeStats] = useState({ attempted: 0, correct: 0 });
 
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const qrTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -539,7 +526,6 @@ export const ScamCheckerPage: React.FC = () => {
   useEffect(() => {
     return () => {
       cancelTtsSpeech();
-      stopQrCamera();
       stopVoiceCapture();
     };
   }, []);
@@ -569,20 +555,7 @@ export const ScamCheckerPage: React.FC = () => {
     }
   };
 
-  const stopQrCamera = () => {
-    if (qrTimerRef.current) {
-      window.clearInterval(qrTimerRef.current);
-      qrTimerRef.current = null;
-    }
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((tr) => tr.stop());
-      cameraStreamRef.current = null;
-    }
-    setCameraActive(false);
-  };
-
   const handleToolChange = (tool: ToolId) => {
-    if (tool !== 'qr') stopQrCamera();
     stopVoiceCapture();
     setActiveTool(tool);
     setError(null);
@@ -993,145 +966,6 @@ export const ScamCheckerPage: React.FC = () => {
     );
   };
 
-  const decodeQrFromImageDataUrl = (dataUrl: string) => {
-    setQrDecodeStatus('decoding');
-    const img = new Image();
-    img.onload = async () => {
-      try {
-        const srcW = img.naturalWidth || img.width || 600;
-        const srcH = img.naturalHeight || img.height || 600;
-        const decoded = await decodeQrFromImageSource(img, srcW, srcH);
-        if (decoded && decoded.trim()) {
-          setQrDecodedText(decoded.trim());
-          setQrDecodeStatus('decoded');
-          setError(null);
-        } else {
-          setQrDecodedText('');
-          setQrDecodeStatus('error');
-          setResult(null);
-          setError(
-            'Unreadable or invalid QR code: no valid QR matrix could be decoded. Avoid trusting damaged or blurry QR codes.'
-          );
-        }
-      } catch {
-        setQrDecodedText('');
-        setQrDecodeStatus('error');
-        setResult(null);
-        setError(
-          'Unreadable or invalid QR code: no valid QR matrix could be decoded. Avoid trusting damaged or blurry QR codes.'
-        );
-      }
-    };
-    img.onerror = () => {
-      setQrDecodedText('');
-      setQrDecodeStatus('error');
-      setResult(null);
-      setError('Invalid or corrupted image file. Upload a clear PNG, JPG, or WebP QR code image.');
-    };
-    img.src = dataUrl;
-  };
-
-  const handleQrFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setError(null);
-    setResult(null);
-    setQrDecodedText('');
-
-    const isImageFile =
-      file.type.startsWith('image/') ||
-      /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(file.name);
-
-    if (!isImageFile) {
-      setQrPreviewUrl(null);
-      setQrDecodeStatus('error');
-      setError('Unsupported file format. Please upload a valid QR code image (PNG, JPG, or WebP).');
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      setQrPreviewUrl(null);
-      setQrDecodeStatus('error');
-      setError('QR image file is too large (max 15 MB).');
-      return;
-    }
-
-    setQrDecodeStatus('decoding');
-    const reader = new FileReader();
-    reader.onerror = () => {
-      setQrPreviewUrl(null);
-      setQrDecodeStatus('error');
-      setError('Unable to read the selected QR image file.');
-    };
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      setQrPreviewUrl(dataUrl);
-      decodeQrFromImageDataUrl(dataUrl);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleStartQrCamera = async () => {
-    setError(null);
-    if (!window.isSecureContext) {
-      setError('Camera scanning requires a secure HTTPS connection. You can upload a QR image instead.');
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Camera access is not supported in this browser. Upload a QR image instead.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      cameraStreamRef.current = stream;
-      setCameraActive(true);
-
-      setTimeout(() => {
-        if (!cameraStreamRef.current) return;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return;
-
-        let frameBusy = false;
-        let frameCount = 0;
-
-        qrTimerRef.current = window.setInterval(async () => {
-          const vid = videoRef.current;
-          if (!vid || vid.readyState < 2 || frameBusy || !cameraStreamRef.current) return;
-          frameBusy = true;
-          frameCount++;
-          try {
-            const decoded = await decodeQrFromVideoFrame(vid, canvas, ctx, frameCount);
-            if (decoded && decoded.trim() && cameraStreamRef.current) {
-              setQrDecodedText(decoded.trim());
-              setQrDecodeStatus('decoded');
-              setError(null);
-              setResult(null);
-              stopQrCamera();
-            }
-          } finally {
-            frameBusy = false;
-          }
-        }, 300);
-      }, 100);
-    } catch (err: any) {
-      const errName = String(err?.name || '');
-      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-        setError('No camera device was detected. You can upload a QR image instead.');
-      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-        setError('Camera is currently in use by another app. Close other camera apps or upload a QR image.');
-      } else {
-        setError('Camera permission was blocked. Enable Camera in site settings or upload a QR image.');
-      }
-    }
-  };
-
   const recordResult = async (res: UnifiedCheckResult, scanEquivalent?: ScamScanResult) => {
     setResult(res);
     if (!privateMode) {
@@ -1209,24 +1043,14 @@ export const ScamCheckerPage: React.FC = () => {
         const scanDetails: Record<string, string> = {
           Channel: contentType,
         };
-        if (toolId === 'qr') {
-          scanDetails['Decoded QR Content'] = payload;
-        }
         if (senderVal) {
           scanDetails.Sender = senderVal;
         }
         if (scanRes.urlSummary?.urlsFound?.length) {
-          scanDetails[toolId === 'qr' ? 'Extracted URL' : 'URLs'] =
-            scanRes.urlSummary.urlsFound.join(', ');
+          scanDetails.URLs = scanRes.urlSummary.urlsFound.join(', ');
         }
         if (scanRes.urlSummary?.resolvedDestinations?.length) {
           scanDetails['Resolved Redirect'] = scanRes.urlSummary.resolvedDestinations.join(', ');
-        }
-        if (toolId === 'qr') {
-          const vpaMatch = payload.match(/\b[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}\b/);
-          if (vpaMatch) {
-            scanDetails['Extracted UPI ID'] = vpaMatch[0];
-          }
         }
         return scanDetails;
       })(),
@@ -1242,7 +1066,6 @@ export const ScamCheckerPage: React.FC = () => {
 
   const handleLoadGamingSample = (sample: GamingScamTypeItem) => {
     stopVoiceCapture();
-    stopQrCamera();
     setScamCategoryFocus('gaming');
     setError(null);
     setActiveTool('message');
@@ -1282,10 +1105,6 @@ export const ScamCheckerPage: React.FC = () => {
       setError('Please paste or speak a suspicious SMS or WhatsApp message in English, Kannada, or Hindi.');
       return;
     }
-    if (activeTool === 'qr' && !qrDecodedText.trim()) {
-      setError('Please upload or scan a QR code (or choose a sample QR) first.');
-      return;
-    }
     if (activeTool === 'website' && !websiteUrl.trim()) {
       setError('Please enter a website URL to inspect.');
       return;
@@ -1320,80 +1139,6 @@ export const ScamCheckerPage: React.FC = () => {
           'Email',
           emailSender.trim() || undefined
         );
-      } else if (activeTool === 'qr') {
-        const payload = qrDecodedText.trim();
-        if (!/[a-zA-Z0-9\u0900-\u097F\u0C80-\u0CFF]{3,}/.test(payload)) {
-          setError('Decoded QR content is empty, damaged, or invalid. Cannot verify unreadable QR data.');
-          return;
-        }
-        const isUpiPaymentUri = /^upi:\/\/(pay|collect|mandate)/i.test(payload);
-        const isStandaloneVpa = /^[a-z0-9.\-_]{2,64}@[a-z0-9]{2,32}$/i.test(payload);
-        if (isUpiPaymentUri || isStandaloneVpa) {
-          const paMatch = payload.match(/[?&]pa=([^&]+)/i);
-          const extractedVpa = paMatch ? decodeURIComponent(paMatch[1]) : payload;
-          const res = await fetch('/api/check-upi', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              upiId: extractedVpa,
-              contextNote: payload,
-              language: selectedInputLang,
-              fallbackLanguage: language,
-            }),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'QR UPI verification failed.');
-          const alignedVerdict: VerdictLabel =
-            data.riskScore >= 61
-              ? 'High Risk'
-              : data.verdict === 'Uncertain'
-              ? 'Uncertain'
-              : data.riskScore >= 21
-              ? 'Suspicious'
-              : 'Safe Indicators';
-          await recordResult({
-            id: `qr-${Date.now()}`,
-            toolId: 'qr',
-            toolLabel: isUpiPaymentUri ? 'QR Code Scanner (UPI URI)' : 'QR Code Scanner (UPI ID)',
-            inputPreview: payload.slice(0, 120),
-            analyzedText: payload,
-            verdict: alignedVerdict,
-            riskLevel:
-              data.riskScore >= 61
-                ? 'High Risk'
-                : data.verdict === 'Uncertain'
-                  ? 'Uncertain'
-                  : data.riskScore >= 21
-                    ? 'Medium Risk'
-                    : 'Low Risk',
-            riskScore: data.riskScore,
-            confidence: data.confidence,
-            category: data.category || 'QR Payment URI',
-            summary: data.summary,
-            whySuspicious: data.whySuspicious || [],
-            warningSigns: data.warningSigns || [],
-            safeIndicators: data.safeIndicators || [],
-            safetySuggestions: data.safetySuggestions || [],
-            flaggedTokens: extractedVpa ? [extractedVpa] : [],
-            details: { 'Decoded QR Content': payload, ...(data.details || {}) },
-            relatedGuideId: data.riskScore >= 41 ? 'guide-upi-scams' : undefined,
-            detectedLanguage: data.detectedLanguage,
-            localizedLabels: data.localizedLabels,
-            scoreBreakdown: data.scoreBreakdown,
-            disclaimer: data.disclaimer,
-            timestamp: Date.now(),
-          });
-        } else {
-          const looksPureUrl = /^https?:\/\/\S+$/i.test(payload) || /^[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(payload);
-          await runHybridScan(
-            'qr',
-            'QR Code Scanner',
-            payload,
-            looksPureUrl ? 'URL' : 'General',
-            undefined,
-            scamCategoryFocus
-          );
-        }
       }
     } catch (err: any) {
       setError(err?.message || 'Unable to complete verification. Please try again.');
@@ -1432,9 +1177,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
         ? websiteUrl
         : activeTool === 'email'
           ? emailBody
-          : activeTool === 'qr'
-            ? qrDecodedText
-            : '';
+          : '';
 
   const liveDetectedLang = useMemo(
     () => detectClientScriptLanguage(liveInputText),
@@ -1598,13 +1341,6 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
       icon3dBg: 'from-violet-400 to-purple-600 shadow-[0_5px_14px_rgba(139,92,246,0.45)]',
       icon: Mail,
     },
-    {
-      id: 'qr',
-      label: 'QR Code Scanner',
-      shortLabel: 'QR Code',
-      icon3dBg: 'from-teal-300 to-emerald-600 shadow-[0_5px_14px_rgba(20,184,166,0.45)]',
-      icon: QrCode,
-    },
   ];
 
   const highlightedSourceText =
@@ -1754,7 +1490,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     </div>
                   )}
 
-                  {/* TOP TABS (MESSAGE, LINK/URL, EMAIL, QR CODE) + AUTO-DETECT LANGUAGE SELECTOR */}
+                  {/* TOP TABS (MESSAGE, LINK/URL, EMAIL) + AUTO-DETECT LANGUAGE SELECTOR */}
                   <div className="relative z-10 space-y-2.5 pb-3 border-b border-cyan-400/20">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {/* 3D Glass Segmented Tabs */}
@@ -1853,22 +1589,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     </div>
                   )}
 
-                  {/* 2. QR CODE SCANNER */}
-                  {activeTool === 'qr' && (
-                    <QrCodeScannerPanel
-                      selectedInputLang={selectedInputLang}
-                      fallbackLanguage={language}
-                      scamCategoryFocus={scamCategoryFocus}
-                      onOpenSafetyGuide={openSafetyGuide}
-                      onRecordScan={async (scanRes) => {
-                        if (!privateMode) {
-                          await addScanResult(scanRes);
-                        }
-                      }}
-                    />
-                  )}
-
-                  {/* 3. WEBSITE SAFETY CHECKER */}
+                  {/* 2. WEBSITE SAFETY CHECKER */}
                   {activeTool === 'website' && (
                     <div className="relative z-10 space-y-2.5 animate-fadeIn">
                       <div className="flex items-center justify-between gap-2">
@@ -1906,7 +1627,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     </div>
                   )}
 
-                  {/* 4. EMAIL SCAM DETECTOR */}
+                  {/* 3. EMAIL SCAM DETECTOR */}
                   {activeTool === 'email' && (
                     <div className="relative z-10 space-y-2.5 animate-fadeIn">
                       <div>
@@ -1963,8 +1684,6 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     </div>
                   )}
 
-                  {activeTool !== 'qr' && (
-                    <>
                       {/* SMALL ELEGANT DETECTION BADGES */}
                       <div className="relative z-10 flex flex-wrap items-center gap-2 pt-0.5">
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-500/10 border border-cyan-400/30 text-[10px] font-semibold text-cyan-200 shadow-[0_2px_10px_rgba(6,182,212,0.12)] whitespace-nowrap">
@@ -2021,9 +1740,6 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                               setWebsiteUrl('');
                               setEmailBody('');
                               setEmailSender('');
-                              setQrDecodedText('');
-                              setQrPreviewUrl(null);
-                              setQrDecodeStatus('idle');
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-white/5 border border-white/10 hover:text-white hover:bg-white/10 hover:border-cyan-400/35 transition-all cursor-pointer whitespace-nowrap shrink-0"
                           >
@@ -2057,15 +1773,13 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                           )}
                         </button>
                       </div>
-                    </>
-                  )}
                 </div>
               </div>
 
 
 
             {/* ANALYSIS RESULT CARD + RISK METER + SUSPICIOUS ELEMENT HIGHLIGHTING (SHOWS ON SCAN) */}
-            {activeTool !== 'qr' && result && (
+            {result && (
               <div
                 ref={resultSectionRef}
                 dir={result.detectedLanguage?.rtl ? 'rtl' : 'ltr'}

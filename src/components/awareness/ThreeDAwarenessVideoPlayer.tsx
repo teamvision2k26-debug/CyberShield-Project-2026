@@ -10,6 +10,7 @@ import {
   SkipBack,
   SkipForward,
   Subtitles,
+  Globe,
 } from 'lucide-react';
 import type { SupportedLanguage } from '../../types';
 import {
@@ -19,6 +20,7 @@ import {
 } from './threeDVideoScenes';
 import {
   speakMultilingualText,
+  prefetchSpeechAudio,
   pauseSpeech,
   resumeSpeech,
   cancelSpeech,
@@ -30,6 +32,12 @@ interface ThreeDAwarenessVideoPlayerProps {
   autoPlaySignal: number;
   onVideoComplete?: (topicId: AwarenessTopicId) => void;
 }
+
+const VIDEO_LANGUAGES: { code: SupportedLanguage; label: string }[] = [
+  { code: 'en', label: 'English' },
+  { code: 'kn', label: 'ಕನ್ನಡ' },
+  { code: 'hi', label: 'हिन्दी' },
+];
 
 const isSoftwareGlEnv = (() => {
   if (typeof document === 'undefined') return false;
@@ -55,6 +63,9 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
   const script = THREE_D_VIDEO_SCRIPTS[topicId];
   const mountRef = useRef<HTMLDivElement | null>(null);
 
+  const [topicLanguages, setTopicLanguages] = useState<Partial<Record<AwarenessTopicId, SupportedLanguage>>>({});
+  const videoLang: SupportedLanguage = topicLanguages[topicId] ?? language;
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [hasEnded, setHasEnded] = useState(false);
@@ -64,18 +75,27 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [webglFallback, setWebglFallback] = useState(false);
 
+  const videoLangRef = useRef<SupportedLanguage>(videoLang);
   const isPlayingRef = useRef(false);
   const isMutedRef = useRef(false);
   const sceneIndexRef = useRef(0);
   const sceneElapsedRef = useRef(0);
   const speechFinishedRef = useRef(true);
+  const needsRespeakOnResumeRef = useRef(false);
   const globalTimeRef = useRef(0);
   const onVideoCompleteRef = useRef(onVideoComplete);
 
+  videoLangRef.current = videoLang;
   isPlayingRef.current = isPlaying;
   isMutedRef.current = isMuted;
   sceneIndexRef.current = sceneIndex;
   onVideoCompleteRef.current = onVideoComplete;
+
+  // Sync per-video overrides when the global header language changes
+  useEffect(() => {
+    setTopicLanguages({});
+    videoLangRef.current = language;
+  }, [language]);
 
   const totalDuration = script.scenes.reduce((sum, s) => sum + s.durationSec, 0);
 
@@ -90,18 +110,38 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
     [script]
   );
 
+  const prefetchTopicScenes = useCallback(
+    (activeLang: SupportedLanguage, startIdx = 0) => {
+      if (isMutedRef.current) return;
+      for (let offset = 0; offset < script.scenes.length; offset++) {
+        const idx = (startIdx + offset) % script.scenes.length;
+        prefetchSpeechAudio(script.scenes[idx].narration[activeLang], activeLang);
+      }
+    },
+    [script]
+  );
+
+  // Pre-fetch natural AI narration when topic or selected video language changes
+  useEffect(() => {
+    prefetchTopicScenes(videoLang, 0);
+  }, [prefetchTopicScenes, videoLang]);
+
   const speakScene = useCallback(
-    (idx: number) => {
+    (idx: number, langOverride?: SupportedLanguage) => {
       if (isMutedRef.current) {
         speechFinishedRef.current = true;
         return;
       }
-      const line = script.scenes[idx].narration[language];
+      const activeLang = langOverride || videoLangRef.current;
+      prefetchTopicScenes(activeLang, idx);
+      const line = script.scenes[idx].narration[activeLang];
       speechFinishedRef.current = false;
+      needsRespeakOnResumeRef.current = false;
 
       void speakMultilingualText({
         text: line,
-        language,
+        language: activeLang,
+        preferNeuralAiVoice: true,
         onEnd: () => {
           speechFinishedRef.current = true;
         },
@@ -113,11 +153,11 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
         },
       });
     },
-    [script, language]
+    [script, prefetchTopicScenes]
   );
 
   const startFromScene = useCallback(
-    (targetIdx: number) => {
+    (targetIdx: number, langOverride?: SupportedLanguage) => {
       const clamped = Math.max(0, Math.min(script.scenes.length - 1, targetIdx));
       sceneIndexRef.current = clamped;
       sceneElapsedRef.current = 0;
@@ -127,7 +167,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
       setIsPaused(false);
       setIsPlaying(true);
       isPlayingRef.current = true;
-      speakScene(clamped);
+      speakScene(clamped, langOverride);
     },
     [script, getPrefixDuration, speakScene]
   );
@@ -142,19 +182,33 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
     sceneIndexRef.current = 0;
     sceneElapsedRef.current = 0;
     speechFinishedRef.current = true;
+    needsRespeakOnResumeRef.current = false;
     setElapsedSeconds(0);
   }, []);
 
-  // Reset playback state when topic or language changes, then trigger autoplay if signaled
+  // Switch/autoplay video cleanly when topic or autoPlaySignal changes
   const prevSignalRef = useRef<number>(autoPlaySignal);
   useEffect(() => {
     if (autoPlaySignal > 0 && autoPlaySignal !== prevSignalRef.current) {
       prevSignalRef.current = autoPlaySignal;
-      startFromScene(0);
+      startFromScene(0, videoLangRef.current);
     } else {
       stopAndReset();
     }
-  }, [topicId, language, autoPlaySignal, startFromScene, stopAndReset]);
+  }, [topicId, autoPlaySignal, startFromScene, stopAndReset]);
+
+  // Switch language for the active video immediately (updates subtitles + audio cleanly)
+  const handleSelectVideoLanguage = (nextLang: SupportedLanguage) => {
+    setTopicLanguages((prev) => ({ ...prev, [topicId]: nextLang }));
+    videoLangRef.current = nextLang;
+    if (isPlayingRef.current && !isMutedRef.current) {
+      speakScene(sceneIndexRef.current, nextLang);
+    } else if (isPaused) {
+      cancelSpeech();
+      speechFinishedRef.current = true;
+      needsRespeakOnResumeRef.current = true;
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -162,7 +216,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
     };
   }, []);
 
-  // Three.js WebGL Lifecycle & 3D Scene Loop
+  // Three.js WebGL Lifecycle & 3D Scene Loop (kept stable across language switches)
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -181,7 +235,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
     setWebglFallback(false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.15;
     renderer.setPixelRatio(
       isSoftwareGlEnv ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -194,6 +248,16 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglFallback(true);
+    };
+    const handleContextRestored = () => {
+      setWebglFallback(false);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 60);
@@ -267,7 +331,8 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
         setElapsedSeconds(Math.floor(progressTotal));
 
         const visualDone = sceneElapsedRef.current >= curScene.durationSec;
-        const audioDone = isMutedRef.current || speechFinishedRef.current;
+        const speechTimedOut = sceneElapsedRef.current >= curScene.durationSec + 6;
+        const audioDone = isMutedRef.current || speechFinishedRef.current || speechTimedOut;
 
         if (visualDone && audioDone) {
           if (curIdx + 1 < script.scenes.length) {
@@ -275,7 +340,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
             sceneIndexRef.current = nextIdx;
             sceneElapsedRef.current = 0;
             setSceneIndex(nextIdx);
-            speakScene(nextIdx);
+            speakScene(nextIdx, videoLangRef.current);
           } else {
             cancelSpeech();
             isPlayingRef.current = false;
@@ -313,16 +378,18 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       builtScene.dispose();
       envTex.dispose();
       scene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const mesh = obj as THREE.Mesh;
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
+        if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {
+          const item = obj as THREE.Mesh | THREE.Points;
+          item.geometry?.dispose();
+          if (Array.isArray(item.material)) {
+            item.material.forEach((m) => m.dispose());
           } else {
-            mesh.material?.dispose();
+            item.material?.dispose();
           }
         }
       });
@@ -335,11 +402,11 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
 
   const handlePlayPause = () => {
     if (hasEnded) {
-      startFromScene(0);
+      startFromScene(0, videoLangRef.current);
       return;
     }
     if (!isPlaying && !isPaused) {
-      startFromScene(sceneIndexRef.current);
+      startFromScene(sceneIndexRef.current, videoLangRef.current);
       return;
     }
     if (isPlaying) {
@@ -354,7 +421,11 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
       isPlayingRef.current = true;
       setIsPaused(false);
       if (!isMutedRef.current) {
-        resumeSpeech();
+        if (needsRespeakOnResumeRef.current) {
+          speakScene(sceneIndexRef.current, videoLangRef.current);
+        } else {
+          resumeSpeech();
+        }
       }
     }
   };
@@ -367,7 +438,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
       cancelSpeech();
       speechFinishedRef.current = true;
     } else if (isPlayingRef.current) {
-      speakScene(sceneIndexRef.current);
+      speakScene(sceneIndexRef.current, videoLangRef.current);
     }
   };
 
@@ -381,23 +452,23 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
 
   const ui = {
     playVideo:
-      language === 'kn' ? '3D ವಿಡಿಯೋ ಪ್ಲೇ' : language === 'hi' ? '3D वीडियो चलाएं' : 'Play 3D Video',
-    replay: language === 'kn' ? 'ಮತ್ತೆ ನೋಡಿ' : language === 'hi' ? 'दोबारा देखें' : 'Replay',
-    pause: language === 'kn' ? 'ನಿಲ್ಲಿಸಿ' : language === 'hi' ? 'रोकें' : 'Pause',
-    play: language === 'kn' ? 'ಪ್ಲೇ' : language === 'hi' ? 'चलाएं' : 'Play',
-    captions: language === 'kn' ? 'ಸಬ್‌ಟೈಟಲ್' : language === 'hi' ? 'सबटाइटल' : 'Subtitles',
-    audioOn: language === 'kn' ? 'ಧ್ವನಿ ಆನ್' : language === 'hi' ? 'आवाज़ चालू' : 'Voice On',
-    muted: language === 'kn' ? 'ಮ್ಯೂಟ್' : language === 'hi' ? 'म्यूट' : 'Muted',
+      videoLang === 'kn' ? '3D ವಿಡಿಯೋ ಪ್ಲೇ' : videoLang === 'hi' ? '3D वीडियो चलाएं' : 'Play 3D Video',
+    replay: videoLang === 'kn' ? 'ಮತ್ತೆ ನೋಡಿ' : videoLang === 'hi' ? 'दोबारा देखें' : 'Replay',
+    pause: videoLang === 'kn' ? 'ನಿಲ್ಲಿಸಿ' : videoLang === 'hi' ? 'रोकें' : 'Pause',
+    play: videoLang === 'kn' ? 'ಪ್ಲೇ' : videoLang === 'hi' ? 'चलाएं' : 'Play',
+    captions: videoLang === 'kn' ? 'ಸಬ್‌ಟೈಟಲ್' : videoLang === 'hi' ? 'सबटाइटल' : 'Subtitles',
+    audioOn: videoLang === 'kn' ? 'ಧ್ವನಿ ಆನ್' : videoLang === 'hi' ? 'आवाज़ चालू' : 'Voice On',
+    muted: videoLang === 'kn' ? 'ಮ್ಯೂಟ್' : videoLang === 'hi' ? 'म्यूट' : 'Muted',
   };
 
   return (
     <div className="rounded-2xl overflow-hidden bg-[#040B22] border border-cyan-400/35 shadow-[0_14px_40px_rgba(2,8,28,0.8)]">
-      {/* 16:9 Three.js 3D Animated Viewport (Zero backdrop-filter over canvas) */}
+      {/* 16:9 Three.js 3D Animated Viewport */}
       <div className="relative aspect-video w-full bg-[#03081A] select-none">
         {webglFallback ? (
           <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-[#061336] to-[#03081A]">
-            <p className="text-sm font-bold text-cyan-200">{activeScene.label[language]}</p>
-            <p className="text-xs text-slate-300 mt-2 max-w-md">{activeScene.subtitle[language]}</p>
+            <p className="text-sm font-bold text-cyan-200">{activeScene.label[videoLang]}</p>
+            <p className="text-xs text-slate-300 mt-2 max-w-md">{activeScene.subtitle[videoLang]}</p>
           </div>
         ) : (
           <div
@@ -407,9 +478,9 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
           />
         )}
 
-        {/* Top-Left Scene Label Overlay (solid dark rgba, no backdrop-blur) */}
+        {/* Top-Left Scene Label Overlay */}
         <div className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-[#040A1E]/85 border border-cyan-400/30 text-[11px] font-bold text-cyan-200">
-          0{sceneIndex + 1} · {activeScene.label[language]}
+          0{sceneIndex + 1} · {activeScene.label[videoLang]}
         </div>
 
         {/* Center Play Overlay when idle/ended */}
@@ -437,13 +508,13 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
         {showCaptions && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-10 pb-3 px-4 bg-gradient-to-t from-[#030716]/95 via-[#030716]/80 to-transparent flex justify-center">
             <p className="max-w-xl text-center text-xs sm:text-sm font-semibold text-white leading-snug drop-shadow">
-              {activeScene.subtitle[language]}
+              {activeScene.subtitle[videoLang]}
             </p>
           </div>
         )}
       </div>
 
-      {/* Scene Chapters & Playback Bar (outside WebGL frame) */}
+      {/* Scene Chapters, Language Selection & Playback Bar */}
       <div className="p-3 sm:p-3.5 bg-[#06102D] border-t border-cyan-400/20 space-y-2.5">
         <div className="grid grid-cols-4 gap-1.5">
           {script.scenes.map((sc, idx) => {
@@ -453,7 +524,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
               <button
                 key={sc.id}
                 type="button"
-                onClick={() => startFromScene(idx)}
+                onClick={() => startFromScene(idx, videoLangRef.current)}
                 className={`text-left px-2 py-1.5 rounded-lg border transition-all cursor-pointer ${
                   isCurrent
                     ? 'bg-cyan-500/20 border-cyan-300/75 text-white'
@@ -463,7 +534,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
                 }`}
               >
                 <div className="text-[11px] font-bold truncate">
-                  0{idx + 1}. {sc.label[language]}
+                  0{idx + 1}. {sc.label[videoLang]}
                 </div>
                 <div
                   className={`mt-1 h-1 rounded-full ${
@@ -492,7 +563,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
 
             <button
               type="button"
-              onClick={() => startFromScene(Math.max(0, sceneIndex - 1))}
+              onClick={() => startFromScene(Math.max(0, sceneIndex - 1), videoLangRef.current)}
               aria-label="Previous Scene"
               className="p-1.5 rounded-lg bg-[#0A183D] hover:bg-[#112456] text-slate-200 border border-cyan-400/20 cursor-pointer"
             >
@@ -501,7 +572,9 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
 
             <button
               type="button"
-              onClick={() => startFromScene(Math.min(script.scenes.length - 1, sceneIndex + 1))}
+              onClick={() =>
+                startFromScene(Math.min(script.scenes.length - 1, sceneIndex + 1), videoLangRef.current)
+              }
               aria-label="Next Scene"
               className="p-1.5 rounded-lg bg-[#0A183D] hover:bg-[#112456] text-slate-200 border border-cyan-400/20 cursor-pointer"
             >
@@ -510,7 +583,7 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
 
             <button
               type="button"
-              onClick={() => startFromScene(0)}
+              onClick={() => startFromScene(0, videoLangRef.current)}
               aria-label={ui.replay}
               className="p-1.5 rounded-lg bg-[#0A183D] hover:bg-[#112456] text-slate-200 border border-cyan-400/20 cursor-pointer"
             >
@@ -522,7 +595,34 @@ export const ThreeDAwarenessVideoPlayer: React.FC<ThreeDAwarenessVideoPlayerProp
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Per-Video 3-Language Selector for Narration & Subtitles */}
+            <div
+              role="group"
+              aria-label="Video Language"
+              className="inline-flex items-center gap-0.5 rounded-lg bg-[#040B22] border border-cyan-400/25 p-0.5"
+            >
+              <Globe className="w-3.5 h-3.5 text-cyan-300/80 ml-1.5 mr-0.5 shrink-0" aria-hidden="true" />
+              {VIDEO_LANGUAGES.map((langItem) => {
+                const active = videoLang === langItem.code;
+                return (
+                  <button
+                    key={langItem.code}
+                    type="button"
+                    onClick={() => handleSelectVideoLanguage(langItem.code)}
+                    aria-pressed={active}
+                    className={`px-2 py-1 rounded-md text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    {langItem.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               onClick={handleToggleMute}

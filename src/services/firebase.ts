@@ -752,3 +752,467 @@ export const updateQuizMetrics = async (
 
   return updatedProfile;
 };
+
+export interface CloudSingleGameProgress {
+  bestScore: number;
+  totalPoints?: number;
+  completedLevels: number[];
+  levelsCompleted?: number;
+  highestUnlockedLevel: number;
+  levelScores: Record<number, number>;
+  levelStars: Record<number, number>;
+  easyWins?: number;
+  mediumWins?: number;
+  hardWins?: number;
+  currentStreak?: number;
+  bestStreak?: number;
+  badges?: string[];
+  lastPlayedAt: number;
+}
+
+export interface CloudLeaderboardEntry {
+  uid: string;
+  displayName: string;
+  totalScore: number;
+  levelsCompleted: number;
+  highestLevel: number;
+  bestStreak: number;
+  hardWins: number;
+  badges: string[];
+  updatedAt: number;
+}
+
+const VALID_GAME_IDS = new Set([
+  'game-cyber-world',
+  'game-malware-arena',
+  'game-money-rescue',
+  'game-data-core',
+]);
+
+function normalizeIntArray4(arr: unknown, maxVal: number): [number, number, number, number] {
+  const list = Array.isArray(arr) ? arr : [];
+  const toBounded = (v: unknown) =>
+    Math.max(0, Math.min(maxVal, Math.round(Number(v) || 0)));
+  return [toBounded(list[0]), toBounded(list[1]), toBounded(list[2]), toBounded(list[3])];
+}
+
+function normalizeCompletedList(arr: unknown): number[] {
+  if (!Array.isArray(arr)) return [];
+  const uniq = new Set<number>();
+  for (const item of arr) {
+    const n = Math.round(Number(item));
+    if (Number.isFinite(n) && n >= 1 && n <= 100000) {
+      uniq.add(n);
+    }
+  }
+  return Array.from(uniq).sort((a, b) => a - b);
+}
+
+export async function loadAllGameProgressFromDb(
+  userUid?: string
+): Promise<Partial<Record<string, CloudSingleGameProgress>>> {
+  const currentUser = auth?.currentUser;
+  if (
+    !isConfigured ||
+    !db ||
+    !userUid ||
+    userUid.startsWith('local-') ||
+    !isVerifiedFirebaseUser(currentUser ?? null) ||
+    currentUser?.uid !== userUid
+  ) {
+    return {};
+  }
+
+  const result: Partial<Record<string, CloudSingleGameProgress>> = {};
+
+  // 1. Read legacy gameProgress docs (levels 1..4) so existing unlocks are never lost
+  try {
+    const legacyQ = query(
+      collection(db, 'users', userUid, 'gameProgress'),
+      where('ownerUid', '==', userUid),
+      limit(10)
+    );
+    const legacySnap = await getDocs(legacyQ);
+    legacySnap.forEach((docSnap) => {
+      if (!VALID_GAME_IDS.has(docSnap.id)) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      const completedLevels = normalizeCompletedList(data.completedLevels).filter((n) => n <= 4);
+      const maxCompleted = completedLevels.length > 0 ? Math.max(...completedLevels) : 0;
+      const derivedUnlocked = Math.min(4, maxCompleted + 1);
+      const storedUnlocked = Math.max(
+        1,
+        Math.min(4, Math.round(Number(data.highestUnlockedLevel) || 1))
+      );
+      const scoresArr = normalizeIntArray4(data.levelScores, 1000000);
+      const starsArr = normalizeIntArray4(data.levelStars, 3);
+
+      result[docSnap.id] = {
+        bestScore: Math.max(0, Math.min(1000000, Math.round(Number(data.bestScore) || 0))),
+        completedLevels,
+        levelsCompleted: completedLevels.length,
+        highestUnlockedLevel: Math.min(
+          completedLevels.length + 1,
+          Math.max(storedUnlocked, derivedUnlocked)
+        ),
+        levelScores: {
+          1: scoresArr[0],
+          2: scoresArr[1],
+          3: scoresArr[2],
+          4: scoresArr[3],
+        },
+        levelStars: {
+          1: starsArr[0],
+          2: starsArr[1],
+          3: starsArr[2],
+          4: starsArr[3],
+        },
+        lastPlayedAt: Math.max(0, Math.round(Number(data.lastPlayedAt) || 0)),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${userUid}/gameProgress`);
+  }
+
+  // 2. Read unlimited-level gameStats docs and merge upward monotonically
+  const statsPath = `users/${userUid}/gameStats`;
+  try {
+    const statsQ = query(
+      collection(db, 'users', userUid, 'gameStats'),
+      where('ownerUid', '==', userUid),
+      limit(10)
+    );
+    const statsSnap = await getDocs(statsQ);
+    statsSnap.forEach((docSnap) => {
+      if (!VALID_GAME_IDS.has(docSnap.id)) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      const prev = result[docSnap.id];
+      const levelsCompleted = Math.max(
+        prev?.levelsCompleted ?? 0,
+        Math.max(0, Math.min(100000, Math.round(Number(data.levelsCompleted) || 0)))
+      );
+      const storedUnlocked = Math.max(
+        1,
+        Math.min(100000, Math.round(Number(data.highestUnlockedLevel) || 1))
+      );
+      const highestUnlockedLevel = Math.min(
+        levelsCompleted + 1,
+        Math.max(prev?.highestUnlockedLevel ?? 1, storedUnlocked)
+      );
+      const sequentialCompleted = Array.from(
+        { length: Math.max(levelsCompleted, highestUnlockedLevel - 1) },
+        (_, i) => i + 1
+      );
+      const mergedCompleted = Array.from(
+        new Set([...(prev?.completedLevels ?? []), ...sequentialCompleted])
+      ).sort((a, b) => a - b);
+
+      const bestScore = Math.max(
+        prev?.bestScore ?? 0,
+        Math.max(0, Math.min(100000000, Math.round(Number(data.bestScore) || 0)))
+      );
+      const totalPoints = Math.max(
+        prev?.bestScore ?? 0,
+        Math.max(0, Math.min(100000000, Math.round(Number(data.totalPoints) || 0)))
+      );
+
+      result[docSnap.id] = {
+        bestScore,
+        totalPoints,
+        completedLevels: mergedCompleted,
+        levelsCompleted: Math.max(levelsCompleted, mergedCompleted.length),
+        highestUnlockedLevel: Math.min(
+          mergedCompleted.length + 1,
+          Math.max(highestUnlockedLevel, mergedCompleted.length + 1)
+        ),
+        levelScores: prev?.levelScores ?? {},
+        levelStars: prev?.levelStars ?? {},
+        easyWins: Math.max(0, Math.min(100000, Math.round(Number(data.easyWins) || 0))),
+        mediumWins: Math.max(0, Math.min(100000, Math.round(Number(data.mediumWins) || 0))),
+        hardWins: Math.max(0, Math.min(100000, Math.round(Number(data.hardWins) || 0))),
+        currentStreak: Math.max(0, Math.min(100000, Math.round(Number(data.currentStreak) || 0))),
+        bestStreak: Math.max(0, Math.min(100000, Math.round(Number(data.bestStreak) || 0))),
+        badges: clampStringArray(data.badges, 30, 64),
+        lastPlayedAt: Math.max(
+          prev?.lastPlayedAt ?? 0,
+          Math.max(0, Math.round(Number(data.lastPlayedAt) || 0))
+        ),
+      };
+    });
+    return result;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, statsPath);
+  }
+}
+
+export async function saveGameProgressToDb(
+  userUid: string | undefined,
+  gameId: string,
+  localProgress: CloudSingleGameProgress
+): Promise<void> {
+  const currentUser = auth?.currentUser;
+  if (
+    !isConfigured ||
+    !db ||
+    !userUid ||
+    userUid.startsWith('local-') ||
+    !VALID_GAME_IDS.has(gameId) ||
+    !isVerifiedFirebaseUser(currentUser ?? null) ||
+    currentUser?.uid !== userUid
+  ) {
+    return;
+  }
+
+  const docPath = `users/${userUid}/gameStats/${gameId}`;
+  try {
+    const userRef = doc(db, 'users', userUid);
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists() && currentUser) {
+      await getOrCreateUserProfile(currentUser);
+    }
+
+    const statsRef = doc(db, 'users', userUid, 'gameStats', gameId);
+    const existingSnap = await getDoc(statsRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    const existingLevelsCompleted = existingData
+      ? Math.max(0, Math.min(100000, Math.round(Number(existingData.levelsCompleted) || 0)))
+      : 0;
+    const incomingCompletedCount = Math.max(
+      localProgress.completedLevels.length,
+      Math.round(Number(localProgress.levelsCompleted) || 0)
+    );
+    const levelsCompleted = Math.min(
+      100000,
+      Math.max(existingLevelsCompleted, incomingCompletedCount)
+    );
+
+    const existingUnlocked = existingData
+      ? Math.max(1, Math.min(100000, Math.round(Number(existingData.highestUnlockedLevel) || 1)))
+      : 1;
+    const highestUnlockedLevel = Math.min(
+      100000,
+      levelsCompleted + 1,
+      Math.max(existingUnlocked, Math.round(Number(localProgress.highestUnlockedLevel) || 1))
+    );
+
+    const existingBestScore = existingData
+      ? Math.max(0, Math.min(100000000, Math.round(Number(existingData.bestScore) || 0)))
+      : 0;
+    const bestScore = Math.max(
+      existingBestScore,
+      Math.min(100000000, Math.round(localProgress.bestScore || 0))
+    );
+
+    const existingTotalPoints = existingData
+      ? Math.max(0, Math.min(100000000, Math.round(Number(existingData.totalPoints) || 0)))
+      : 0;
+    const totalPoints = Math.max(
+      existingTotalPoints,
+      Math.min(100000000, Math.round(localProgress.totalPoints ?? localProgress.bestScore ?? 0))
+    );
+
+    const easyWins = Math.max(
+      Math.round(Number(existingData?.easyWins) || 0),
+      Math.min(100000, Math.max(0, Math.round(Number(localProgress.easyWins) || 0)))
+    );
+    const mediumWins = Math.max(
+      Math.round(Number(existingData?.mediumWins) || 0),
+      Math.min(100000, Math.max(0, Math.round(Number(localProgress.mediumWins) || 0)))
+    );
+    const hardWins = Math.max(
+      Math.round(Number(existingData?.hardWins) || 0),
+      Math.min(100000, Math.max(0, Math.round(Number(localProgress.hardWins) || 0)))
+    );
+
+    const currentStreak = Math.min(
+      100000,
+      Math.max(0, Math.round(Number(localProgress.currentStreak) || 0))
+    );
+    const bestStreak = Math.max(
+      Math.round(Number(existingData?.bestStreak) || 0),
+      Math.min(100000, Math.max(currentStreak, Math.round(Number(localProgress.bestStreak) || 0)))
+    );
+
+    const existingBadges = clampStringArray(existingData?.badges, 30, 64);
+    const incomingBadges = clampStringArray(localProgress.badges, 30, 64);
+    const mergedBadges = Array.from(new Set([...existingBadges, ...incomingBadges])).slice(0, 30);
+
+    const lastPlayedAt = Math.max(0, Math.round(localProgress.lastPlayedAt || Date.now()));
+
+    if (existingSnap.exists()) {
+      await updateDoc(statsRef, {
+        highestUnlockedLevel,
+        levelsCompleted,
+        bestScore,
+        totalPoints,
+        easyWins,
+        mediumWins,
+        hardWins,
+        currentStreak,
+        bestStreak,
+        badges: mergedBadges,
+        lastPlayedAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(statsRef, {
+        gameId,
+        ownerUid: userUid,
+        highestUnlockedLevel,
+        levelsCompleted,
+        bestScore,
+        totalPoints,
+        easyWins,
+        mediumWins,
+        hardWins,
+        currentStreak,
+        bestStreak,
+        badges: mergedBadges,
+        lastPlayedAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadGameLeaderboardFromDb(): Promise<CloudLeaderboardEntry[]> {
+  const currentUser = auth?.currentUser;
+  if (!isConfigured || !db || !currentUser) {
+    return [];
+  }
+
+  const lbPath = 'gameLeaderboard';
+  try {
+    const q = query(
+      collection(db, 'gameLeaderboard'),
+      where('isPublic', '==', true),
+      limit(50)
+    );
+    const snapshot = await getDocs(q);
+    const entries: CloudLeaderboardEntry[] = [];
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      entries.push({
+        uid: typeof data.uid === 'string' ? data.uid : docSnap.id,
+        displayName:
+          typeof data.displayName === 'string' && data.displayName.trim()
+            ? data.displayName.trim()
+            : 'Cyber Defender',
+        totalScore: Math.max(0, Math.round(Number(data.totalScore) || 0)),
+        levelsCompleted: Math.max(0, Math.round(Number(data.levelsCompleted) || 0)),
+        highestLevel: Math.max(1, Math.round(Number(data.highestLevel) || 1)),
+        bestStreak: Math.max(0, Math.round(Number(data.bestStreak) || 0)),
+        hardWins: Math.max(0, Math.round(Number(data.hardWins) || 0)),
+        badges: clampStringArray(data.badges, 30, 64),
+        updatedAt: toSafeMillis(data.updatedAt, 0),
+      });
+    });
+
+    entries.sort((a, b) => {
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.highestLevel !== a.highestLevel) return b.highestLevel - a.highestLevel;
+      return b.levelsCompleted - a.levelsCompleted;
+    });
+    return entries;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, lbPath);
+  }
+}
+
+export async function upsertLeaderboardEntry(
+  userUid: string | undefined,
+  entry: Omit<CloudLeaderboardEntry, 'uid' | 'updatedAt'>
+): Promise<void> {
+  const currentUser = auth?.currentUser;
+  if (
+    !isConfigured ||
+    !db ||
+    !userUid ||
+    userUid.startsWith('local-') ||
+    !isVerifiedFirebaseUser(currentUser ?? null) ||
+    currentUser?.uid !== userUid
+  ) {
+    return;
+  }
+
+  const lbDocPath = `gameLeaderboard/${userUid}`;
+  try {
+    const userRef = doc(db, 'users', userUid);
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists() && currentUser) {
+      await getOrCreateUserProfile(currentUser);
+    }
+
+    const lbRef = doc(db, 'gameLeaderboard', userUid);
+    const existingSnap = await getDoc(lbRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    const safeName = (
+      entry.displayName?.trim() ||
+      currentUser?.displayName?.trim() ||
+      currentUser?.email?.split('@')[0] ||
+      'Cyber Guardian'
+    ).slice(0, 60);
+
+    const totalScore = Math.max(
+      Math.round(Number(existingData?.totalScore) || 0),
+      Math.min(100000000, Math.max(0, Math.round(entry.totalScore || 0)))
+    );
+    const levelsCompleted = Math.max(
+      Math.round(Number(existingData?.levelsCompleted) || 0),
+      Math.min(1000000, Math.max(0, Math.round(entry.levelsCompleted || 0)))
+    );
+    const highestLevel = Math.max(
+      Math.round(Number(existingData?.highestLevel) || 1),
+      Math.min(100000, Math.max(1, Math.round(entry.highestLevel || 1)))
+    );
+    const bestStreak = Math.max(
+      Math.round(Number(existingData?.bestStreak) || 0),
+      Math.min(100000, Math.max(0, Math.round(entry.bestStreak || 0)))
+    );
+    const hardWins = Math.max(
+      Math.round(Number(existingData?.hardWins) || 0),
+      Math.min(100000, Math.max(0, Math.round(entry.hardWins || 0)))
+    );
+    const existingBadges = clampStringArray(existingData?.badges, 30, 64);
+    const incomingBadges = clampStringArray(entry.badges, 30, 64);
+    const badges = Array.from(new Set([...existingBadges, ...incomingBadges])).slice(0, 30);
+
+    if (existingSnap.exists()) {
+      await updateDoc(lbRef, {
+        displayName: safeName,
+        totalScore,
+        levelsCompleted,
+        highestLevel,
+        bestStreak,
+        hardWins,
+        badges,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(lbRef, {
+        uid: userUid,
+        displayName: safeName,
+        totalScore,
+        levelsCompleted,
+        highestLevel,
+        bestStreak,
+        hardWins,
+        badges,
+        isPublic: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, lbDocPath);
+  }
+}
+
+

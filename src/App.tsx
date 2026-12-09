@@ -11,6 +11,11 @@ import { Modals } from './components/Modals';
 import { HomePage } from './pages/HomePage';
 import { ScamCheckerPage } from './pages/ScamCheckerPage';
 import { GamesPage } from './pages/GamesPage';
+import { Kids3DGamePlayPage } from './pages/games/Kids3DGamePlayPage';
+import { CyberWorldAdventure3DPage } from './pages/games/CyberWorldAdventure3DPage';
+import { MalwareMonsterBattle3DPage } from './pages/games/MalwareMonsterBattle3DPage';
+import { DigitalMoneyRescue3DPage } from './pages/games/DigitalMoneyRescue3DPage';
+import { DataCoreMission3DPage } from './pages/games/DataCoreMission3DPage';
 import { AdaptiveQuizPage } from './pages/AdaptiveQuizPage';
 import { SafetyHubPage } from './pages/SafetyHubPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -29,6 +34,24 @@ const AppContent: React.FC = () => {
         return <ScamCheckerPage />;
       case 'games':
         return <GamesPage />;
+      case 'game-cyber-world':
+        return <CyberWorldAdventure3DPage />;
+      case 'game-malware-arena':
+        return <MalwareMonsterBattle3DPage />;
+      case 'game-money-rescue':
+        return <DigitalMoneyRescue3DPage />;
+      case 'game-data-core':
+        return <DataCoreMission3DPage />;
+      case 'game-3d-virus-catcher':
+        return <Kids3DGamePlayPage gameId="game-3d-virus-catcher" />;
+      case 'game-3d-cyber-maze':
+        return <Kids3DGamePlayPage gameId="game-3d-cyber-maze" />;
+      case 'game-3d-tower-defense':
+        return <Kids3DGamePlayPage gameId="game-3d-tower-defense" />;
+      case 'game-3d-shield-power':
+        return <Kids3DGamePlayPage gameId="game-3d-shield-power" />;
+      case 'game-3d-city-rescue':
+        return <Kids3DGamePlayPage gameId="game-3d-city-rescue" />;
       case 'quiz':
         return <AdaptiveQuizPage />;
       case 'safety':
@@ -50,7 +73,12 @@ const AppContent: React.FC = () => {
     currentPage === 'signup' ||
     currentPage === 'auth' ||
     (currentPage === 'home' && !isAuthenticated);
-  const isDarkRoute = isMinimalEntryPage || currentPage === 'scanner' || currentPage === 'home';
+  const isDarkRoute =
+    isMinimalEntryPage ||
+    currentPage === 'scanner' ||
+    currentPage === 'home' ||
+    currentPage === 'games' ||
+    currentPage.startsWith('game-');
 
   return (
     <div

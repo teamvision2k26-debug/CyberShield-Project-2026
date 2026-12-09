@@ -2,41 +2,45 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Calculator,
   Check,
-  CheckCircle2,
+  Code2,
   Copy,
-  CreditCard,
+  Download,
+  ExternalLink,
+  FileText,
   Globe,
   History,
-  ImagePlus,
+  Image as ImageIcon,
   Languages,
   Lock,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
+  Moon,
+  Paperclip,
   Pause,
-  PhoneOff,
+  Pencil,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
-  ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  Sun,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
-  UserX,
   Volume2,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import {
-  askCyberAssistant,
-  type CyberAssistantIndicator,
-  type RiskVerdict,
-} from '../../services/api';
 import {
   assistantSpeech,
   computeLiveDraftRisk,
@@ -44,44 +48,54 @@ import {
   type VoiceCaptureHandle,
   type VoicePlayState,
 } from './assistantVoice';
-
-interface UploadedImageData {
-  base64: string;
-  mimeType: string;
-  previewUrl: string;
-  fileName: string;
-}
+import {
+  generateAssistantVisual,
+  parseAssistantFile,
+  streamAssistantChat,
+  type AssistantAttachment,
+  type AssistantRiskBanner,
+  type WebSource,
+} from '../../services/assistantApi';
+import { Assistant3DBackground } from './Assistant3DBackground';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { ImageAdjustModal } from './ImageAdjustModal';
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
-  imagePreview?: string;
-  imageName?: string;
-  topicCategory?: string;
-  isCybersecurityTopic?: boolean;
-  scamRiskScore?: number;
-  riskVerdict?: RiskVerdict;
-  indicators?: CyberAssistantIndicator[];
-  safetyTips?: string[];
-  instantProtectionSteps?: string[];
-  followUpSuggestions?: string[];
+  attachments?: Array<{
+    name: string;
+    category: 'image' | 'pdf' | 'document';
+    summaryLabel: string;
+    previewUrl?: string;
+    base64?: string;
+    mimeType: string;
+    textContent?: string;
+  }>;
+  sources?: WebSource[];
+  followUps?: string[];
+  riskBanner?: AssistantRiskBanner | null;
+  usedWebSearch?: boolean;
   langCode?: string;
-  langName?: string;
+  feedback?: 'up' | 'down' | null;
+  svgMarkup?: string;
+  visualTitle?: string;
+  isStreaming?: boolean;
+  statusNote?: string;
 }
 
 interface ChatSession {
   id: string;
   title: string;
   updatedAt: number;
-  lastRiskScore: number;
-  lastVerdict: RiskVerdict;
   messages: ChatMessage[];
 }
 
-const HISTORY_STORAGE_KEY = 'cybershield_assistant_history_v1';
-const MAX_SAVED_SESSIONS = 18;
+const HISTORY_STORAGE_KEY = 'cybershield_chatgpt_sessions_v2';
+const THEME_STORAGE_KEY = 'cybershield_assistant_theme_v1';
+const MAX_SAVED_SESSIONS = 25;
 
 const LANGUAGE_CHOICES = [
   { code: 'auto', label: 'Auto-Detect (Any Language)' },
@@ -100,46 +114,48 @@ const LANGUAGE_CHOICES = [
   { code: 'ja', label: '日本語 (Japanese)' },
 ];
 
-const QUICK_SCAM_ACTIONS = [
+const QUICK_STARTERS = [
   {
-    id: 'upi',
-    label: 'UPI Scams',
-    icon: CreditCard,
-    accent: 'text-amber-300 border-amber-400/30 hover:border-amber-300/70',
-    prompt:
-      'Explain common UPI collect request and fake QR payment scams, warning signs, and immediate protection steps if money is debited.',
+    id: 'code',
+    label: 'Coding & Debugging',
+    icon: Code2,
+    action: 'prompt' as const,
+    prompt: 'Write a clean Python function to validate strong passwords and explain its time complexity.',
   },
   {
-    id: 'calls',
-    label: 'Fake Calls',
-    icon: PhoneOff,
-    accent: 'text-rose-300 border-rose-400/30 hover:border-rose-300/70',
-    prompt:
-      'How do I identify fake bank, KYC, FedEx/customs, or "digital arrest" scam calls and report them immediately?',
+    id: 'math',
+    label: 'Math & Logic',
+    icon: Calculator,
+    action: 'prompt' as const,
+    prompt: 'Solve step-by-step: If a compound interest account earns 8% annually compounded quarterly on ₹50,000, what is the balance after 3 years?',
   },
   {
-    id: 'phishing',
-    label: 'Phishing',
+    id: 'web',
+    label: 'Live Web Search',
     icon: Globe,
-    accent: 'text-cyan-300 border-cyan-400/30 hover:border-cyan-300/70',
-    prompt:
-      'What are the top signs of phishing SMS links, spoofed bank URLs, and APK malware messages, and how should I verify them safely?',
+    action: 'web' as const,
+    prompt: 'What are the most important global cybersecurity and AI developments happening right now?',
   },
   {
-    id: 'social',
-    label: 'Social Media Fraud',
-    icon: UserX,
-    accent: 'text-violet-300 border-violet-400/30 hover:border-violet-300/70',
-    prompt:
-      'How can I spot fake Instagram giveaways, hacked-friend money requests, and deepfake social media impersonation scams?',
+    id: 'doc',
+    label: 'Analyze PDF / DOCX / PPT',
+    icon: FileText,
+    action: 'upload' as const,
+    prompt: '',
   },
   {
-    id: 'shopping',
-    label: 'Online Shopping Scams',
-    icon: ShoppingBag,
-    accent: 'text-emerald-300 border-emerald-400/30 hover:border-emerald-300/70',
-    prompt:
-      'How do I verify an online shopping site before paying so I avoid fake discount stores, COD brick parcels, and clone storefronts?',
+    id: 'visual',
+    label: 'Create Visual / Diagram',
+    icon: ImageIcon,
+    action: 'visual' as const,
+    prompt: 'Create a futuristic dark-navy cybersecurity shield flowchart showing SMS, Email, and Link protection.',
+  },
+  {
+    id: 'scam',
+    label: 'Check Scam / Phishing',
+    icon: ShieldAlert,
+    action: 'prompt' as const,
+    prompt: 'How do I spot fake UPI collect requests, spoofed bank SMS links, and deepfake calls?',
   },
 ];
 
@@ -149,10 +165,12 @@ function loadSavedSessions(): ChatSession[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (s): s is ChatSession =>
-        Boolean(s) && typeof s.id === 'string' && Array.isArray(s.messages)
-    );
+    return parsed
+      .filter((s): s is ChatSession => Boolean(s) && typeof s.id === 'string' && Array.isArray(s.messages))
+      .map((s) => ({
+        ...s,
+        messages: s.messages.map((m) => ({ ...m, isStreaming: false, statusNote: undefined })),
+      }));
   } catch {
     return [];
   }
@@ -160,71 +178,31 @@ function loadSavedSessions(): ChatSession[] {
 
 function persistSessions(sessions: ChatSession[]) {
   try {
-    // Strip heavy full-res image data URLs beyond recent sessions so localStorage stays lean
-    const slim = sessions.slice(0, MAX_SAVED_SESSIONS).map((s, idx) => ({
+    const slim = sessions.slice(0, MAX_SAVED_SESSIONS).map((s, sIdx) => ({
       ...s,
-      messages: s.messages.map((m) =>
-        idx > 5 && m.imagePreview ? { ...m, imagePreview: undefined } : m
-      ),
+      messages: s.messages.map((m) => ({
+        ...m,
+        isStreaming: false,
+        statusNote: undefined,
+        attachments: m.attachments?.map((a) =>
+          sIdx > 4
+            ? { name: a.name, category: a.category, summaryLabel: a.summaryLabel, mimeType: a.mimeType }
+            : { ...a, base64: undefined, textContent: a.textContent?.slice(0, 1800) }
+        ),
+      })),
     }));
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(slim));
   } catch {
-    // Ignore quota overflow
+    // Ignore localStorage quota overflow
   }
-}
-
-function getVerdictTheme(verdict: RiskVerdict, score: number) {
-  if (verdict === 'HIGH_RISK' || score >= 70) {
-    return {
-      label: 'High Scam Risk',
-      textClass: 'text-rose-300',
-      borderClass: 'border-rose-400/45',
-      barClass: 'bg-rose-500',
-      bgClass: 'bg-rose-500/12',
-    };
-  }
-  if (verdict === 'SUSPICIOUS' || score >= 45) {
-    return {
-      label: 'Suspicious',
-      textClass: 'text-amber-300',
-      borderClass: 'border-amber-400/45',
-      barClass: 'bg-amber-500',
-      bgClass: 'bg-amber-500/12',
-    };
-  }
-  if (verdict === 'CAUTION' || score >= 25) {
-    return {
-      label: 'Use Caution',
-      textClass: 'text-yellow-300',
-      borderClass: 'border-yellow-400/40',
-      barClass: 'bg-yellow-500',
-      bgClass: 'bg-yellow-500/10',
-    };
-  }
-  if (verdict === 'SAFE') {
-    return {
-      label: 'Likely Safe',
-      textClass: 'text-emerald-300',
-      borderClass: 'border-emerald-400/40',
-      barClass: 'bg-emerald-500',
-      bgClass: 'bg-emerald-500/12',
-    };
-  }
-  return {
-    label: 'Cyber Guidance',
-    textClass: 'text-cyan-300',
-    borderClass: 'border-cyan-400/35',
-    barClass: 'bg-cyan-500',
-    bgClass: 'bg-cyan-500/10',
-  };
 }
 
 const CyberOrb3D: React.FC<{ size?: 'sm' | 'md'; active?: boolean }> = ({
   size = 'md',
   active = false,
 }) => {
-  const dim = size === 'sm' ? 'w-6 h-6' : 'w-10 h-10';
-  const iconDim = size === 'sm' ? 'w-3.5 h-3.5' : 'w-5 h-5';
+  const dim = size === 'sm' ? 'w-6 h-6' : 'w-9 h-9';
+  const iconDim = size === 'sm' ? 'w-3.5 h-3.5' : 'w-4.5 h-4.5';
   return (
     <span
       className={`relative ${dim} inline-flex items-center justify-center shrink-0`}
@@ -232,15 +210,15 @@ const CyberOrb3D: React.FC<{ size?: 'sm' | 'md'; active?: boolean }> = ({
       aria-hidden="true"
     >
       <span
-        className={`absolute inset-0 rounded-full border border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,0.45)] animate-[spin_7s_linear_infinite] motion-reduce:animate-none`}
+        className="absolute inset-0 rounded-full border border-cyan-300/65 shadow-[0_0_16px_rgba(34,211,238,0.45)] animate-[spin_7s_linear_infinite] motion-reduce:animate-none"
         style={{ transform: 'rotateX(62deg) rotateY(18deg)' }}
       />
       <span
-        className={`absolute inset-0.5 rounded-full border border-violet-400/55 animate-[spin_5s_linear_infinite_reverse] motion-reduce:animate-none`}
+        className="absolute inset-0.5 rounded-full border border-blue-400/55 animate-[spin_5s_linear_infinite_reverse] motion-reduce:animate-none"
         style={{ transform: 'rotateX(-54deg) rotateY(28deg)' }}
       />
       <span
-        className={`relative ${size === 'sm' ? 'w-5 h-5' : 'w-7 h-7'} rounded-full bg-gradient-to-br from-cyan-400 via-blue-500 to-violet-600 flex items-center justify-center text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.65)] ${
+        className={`relative ${size === 'sm' ? 'w-5 h-5' : 'w-7 h-7'} rounded-full bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center text-slate-950 shadow-[0_0_18px_rgba(56,189,248,0.6)] ${
           active ? 'scale-110' : ''
         } transition-transform duration-200`}
       >
@@ -254,25 +232,40 @@ export const CyberAssistantWidget: React.FC = () => {
   const { language } = useApp();
 
   const [isOpen, setIsOpen] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [sizeMode, setSizeMode] = useState<'compact' | 'wide' | 'full'>('compact');
+  const [isLightTheme, setIsLightTheme] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'light';
+    } catch {
+      return false;
+    }
+  });
   const [showHistory, setShowHistory] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
 
   const [selectedLang, setSelectedLang] = useState<string>('auto');
-  const [input, setInput] = useState('');
-  const [pendingImage, setPendingImage] = useState<UploadedImageData | null>(null);
-  const [activeFollowUpImage, setActiveFollowUpImage] = useState<UploadedImageData | null>(null);
+  const [responseLength, setResponseLength] = useState<'balanced' | 'concise' | 'detailed'>('balanced');
+  const [useWebSearch, setUseWebSearch] = useState<boolean>(false);
+  const [visualStudioMode, setVisualStudioMode] = useState<boolean>(false);
 
-  const [isLoading, setIsLoading] = useState(false);
-  const [retryNotice, setRetryNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [lastFailedPayload, setLastFailedPayload] = useState<{
-    text: string;
-    image?: UploadedImageData | null;
-  } | null>(null);
+  const [input, setInput] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<AssistantAttachment[]>([]);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [editingImageAttachment, setEditingImageAttachment] = useState<AssistantAttachment | null>(null);
 
   const [sessions, setSessions] = useState<ChatSession[]>(loadSavedSessions);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => `chat-${Date.now()}`);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const abortCtrlRef = useRef<AbortController | null>(null);
+
+  // Edit user message state
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraftText, setEditingDraftText] = useState('');
 
   // Voice input & output states
   const [isRecording, setIsRecording] = useState(false);
@@ -283,206 +276,375 @@ export const CyberAssistantWidget: React.FC = () => {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    const handleOpenEvent = () => {
-      setIsOpen(true);
-    };
+    const handleOpenEvent = () => setIsOpen(true);
     window.addEventListener('cybershield:open-assistant', handleOpenEvent);
-    return () => {
-      window.removeEventListener('cybershield:open-assistant', handleOpenEvent);
-    };
+    return () => window.removeEventListener('cybershield:open-assistant', handleOpenEvent);
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, isLightTheme ? 'light' : 'dark');
+    } catch {
+      // Ignore storage error
+    }
+  }, [isLightTheme]);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, isLoading, isOpen]);
+  }, [messages, isGenerating, isOpen]);
 
   useEffect(() => {
     return () => {
+      abortCtrlRef.current?.abort();
       assistantSpeech.stop();
       voiceCaptureRef.current?.stop();
     };
   }, []);
 
-  // Save current conversation into sessions list whenever messages change
+  // Persist sessions whenever messages settle
   useEffect(() => {
     if (messages.length === 0) return;
     const firstUser = messages.find((m) => m.role === 'user');
-    const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
-    const titleBase =
+    const titleRaw =
       firstUser?.text?.trim() ||
-      (firstUser?.imageName ? `Screenshot: ${firstUser.imageName}` : 'Cybersecurity Audit');
-    const title = titleBase.length > 44 ? `${titleBase.slice(0, 44)}...` : titleBase;
+      firstUser?.attachments?.[0]?.name ||
+      'CyberShield Chat';
+    const title = titleRaw.length > 46 ? `${titleRaw.slice(0, 46)}...` : titleRaw;
 
     setSessions((prev) => {
-      const updatedEntry: ChatSession = {
+      const entry: ChatSession = {
         id: currentSessionId,
         title,
         updatedAt: Date.now(),
-        lastRiskScore: lastAssistant?.scamRiskScore ?? 0,
-        lastVerdict: lastAssistant?.riskVerdict ?? 'INFO',
         messages,
       };
-      const others = prev.filter((s) => s.id !== currentSessionId);
-      const next = [updatedEntry, ...others].slice(0, MAX_SAVED_SESSIONS);
+      const next = [entry, ...prev.filter((s) => s.id !== currentSessionId)].slice(0, MAX_SAVED_SESSIONS);
       persistSessions(next);
       return next;
     });
   }, [messages, currentSessionId]);
 
-  // Live Scam Risk Detector: reflects draft typing immediately OR latest AI inspection result
-  const liveRiskPanel = useMemo(() => {
-    const draftSignal = computeLiveDraftRisk(input);
-    if (draftSignal) {
-      return {
-        source: 'Live Draft Scan',
-        score: draftSignal.score,
-        verdict: draftSignal.verdict,
-        indicators: draftSignal.signals,
-      };
-    }
-    const latestAi = [...messages].reverse().find((m) => m.role === 'assistant');
-    if (latestAi) {
-      return {
-        source: 'AI Threat Meter',
-        score: latestAi.scamRiskScore ?? 0,
-        verdict: latestAi.riskVerdict ?? 'INFO',
-        indicators: latestAi.indicators ?? [],
-      };
-    }
-    return null;
-  }, [input, messages]);
+  const filteredSessions = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.text.toLowerCase().includes(q))
+    );
+  }, [sessions, historySearch]);
 
-  const processFile = (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      setError('Please upload a PNG, JPG, or WEBP screenshot image.');
-      return;
-    }
-    if (file.size > 3.5 * 1024 * 1024) {
-      setError('Image is larger than 3.5 MB. Please upload a smaller screenshot.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-      setError(null);
-      setPendingImage({
-        base64,
-        mimeType: file.type || 'image/png',
-        previewUrl: dataUrl,
-        fileName: file.name || 'screenshot.png',
-      });
-    };
-    reader.onerror = () => {
-      setError('Could not read the selected image file.');
-    };
-    reader.readAsDataURL(file);
+  const liveDraftSignal = useMemo(() => computeLiveDraftRisk(input), [input]);
+
+  const handleStopGenerating = () => {
+    abortCtrlRef.current?.abort();
+    abortCtrlRef.current = null;
+    setIsGenerating(false);
+    setRetryNotice(null);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.isStreaming
+          ? {
+              ...m,
+              isStreaming: false,
+              statusNote: undefined,
+              text: m.text || '_Generation stopped._',
+            }
+          : m
+      )
+    );
   };
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) processFile(file);
-    e.target.value = '';
+  const handleStopSpeech = () => {
+    assistantSpeech.stop();
+    setSpeakingMsgId(null);
+    setSpeechState('idle');
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files).slice(0, 4);
+    if (fileArray.length === 0) return;
+    setError(null);
+    setIsParsingFile(true);
+    try {
+      const parsedList: AssistantAttachment[] = [];
+      for (const f of fileArray) {
+        const parsed = await parseAssistantFile(f);
+        parsedList.push(parsed);
+      }
+      setPendingAttachments((prev) => [...prev, ...parsedList].slice(0, 5));
+    } catch (err: any) {
+      setError(err?.message || 'Unable to process selected file.');
+    } finally {
+      setIsParsingFile(false);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const files: File[] = [];
     for (let i = 0; i < items.length; i++) {
-      if (items[i].type.startsWith('image/')) {
-        const file = items[i].getAsFile();
-        if (file) {
-          e.preventDefault();
-          processFile(file);
-          return;
-        }
-      }
+      const f = items[i].getAsFile();
+      if (f) files.push(f);
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void handleAttachFiles(files);
     }
   };
 
-  const handleSend = async (
-    overrideText?: string,
-    retryImage?: UploadedImageData | null
-  ) => {
-    const question = (overrideText ?? input).trim();
-    const attachedNow = retryImage !== undefined ? retryImage : pendingImage;
+  const executeAssistantTurn = async (params: {
+    promptText: string;
+    attachments: AssistantAttachment[];
+    baseMessages: ChatMessage[];
+    forceVisual?: boolean;
+    baseSvg?: string;
+  }) => {
+    // Interrupt ongoing voice output immediately when user sends a prompt
+    handleStopSpeech();
+    abortCtrlRef.current?.abort();
 
-    if ((!question && !attachedNow) || isLoading) return;
-
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
     setError(null);
-    setLastFailedPayload(null);
+    setRetryNotice(null);
+    setIsGenerating(true);
 
-    const isFollowUpOnImage = Boolean(!attachedNow && activeFollowUpImage && messages.length > 0);
-    const imageToSend = attachedNow || (isFollowUpOnImage ? activeFollowUpImage : null);
-
-    const displayQuestion =
-      question ||
-      (attachedNow ? `Analyze uploaded screenshot (${attachedNow.fileName}) for scams` : '');
+    const isVisualRequest = Boolean(params.forceVisual || visualStudioMode);
+    const assistantMsgId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
-      text: displayQuestion,
+      text:
+        params.promptText ||
+        (params.attachments.length > 0
+          ? `Analyze attached file(s): ${params.attachments.map((a) => a.name).join(', ')}`
+          : ''),
       timestamp: Date.now(),
-      imagePreview: attachedNow?.previewUrl,
-      imageName: attachedNow?.fileName,
+      attachments: params.attachments.map((a) => ({
+        name: a.name,
+        category: a.category,
+        summaryLabel: a.summaryLabel,
+        previewUrl: a.previewUrl,
+        base64: a.base64,
+        mimeType: a.mimeType,
+        textContent: a.textContent,
+      })),
     };
 
-    const priorHistory = messages.map((m) => ({ role: m.role, text: m.text }));
-    setMessages((prev) => [...prev, userMsg]);
+    const placeholderAssistant: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      text: '',
+      timestamp: Date.now() + 1,
+      isStreaming: true,
+      statusNote: isVisualRequest ? 'Designing vector visual...' : 'Thinking...',
+    };
 
-    if (overrideText === undefined) setInput('');
-    if (attachedNow) {
-      setActiveFollowUpImage(attachedNow);
-      setPendingImage(null);
-    }
-    setIsLoading(true);
-    setRetryNotice(null);
+    const nextMessages = [...params.baseMessages, userMsg, placeholderAssistant];
+    setMessages(nextMessages);
 
     try {
-      const effectiveLanguage =
-        selectedLang === 'auto' ? 'auto' : selectedLang || language || 'auto';
+      if (isVisualRequest) {
+        const latestSvg =
+          params.baseSvg ||
+          [...params.baseMessages].reverse().find((m) => Boolean(m.svgMarkup))?.svgMarkup;
+        const vis = await generateAssistantVisual(
+          { prompt: params.promptText, currentSvg: latestSvg },
+          ctrl.signal
+        );
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  statusNote: undefined,
+                  visualTitle: vis.title,
+                  svgMarkup: vis.svg,
+                  text: vis.description || `Created vector visual: **${vis.title}**`,
+                  followUps: [
+                    'Change color palette to neon purple',
+                    'Add clear text labels to the diagram',
+                    'Make the layout cleaner and minimal',
+                  ],
+                }
+              : m
+          )
+        );
+        return;
+      }
 
-      const result = await askCyberAssistant({
-        message: question || 'Inspect this uploaded screenshot for phishing, UPI scam, fake QR, or fraud.',
-        history: priorHistory,
-        language: effectiveLanguage,
-        imageBase64: imageToSend?.base64,
-        imageMimeType: imageToSend?.mimeType,
-        isFollowUpOnImage,
-        onRetryAttempt: (attempt, maxRetries) => {
-          setRetryNotice(`Server busy — automatically retrying (${attempt}/${maxRetries})...`);
+      const historyPayload = params.baseMessages
+        .filter((m) => !m.isStreaming && m.text.trim())
+        .map((m) => ({ role: m.role, text: m.text }));
+
+      // Carry forward latest image attachment on image follow-ups when no new files attached
+      const effectiveAttachments =
+        params.attachments.length > 0
+          ? params.attachments
+          : (() => {
+              const lastWithAtt = [...params.baseMessages]
+                .reverse()
+                .find((m) => m.role === 'user' && m.attachments?.some((a) => a.base64 || a.textContent));
+              if (!lastWithAtt?.attachments) return [];
+              return lastWithAtt.attachments.map((a, idx) => ({
+                id: `ctx-${idx}`,
+                name: a.name,
+                mimeType: a.mimeType,
+                category: a.category,
+                sizeBytes: 0,
+                summaryLabel: a.summaryLabel,
+                base64: a.base64,
+                previewUrl: a.previewUrl,
+                textContent: a.textContent,
+              }));
+            })();
+
+      await streamAssistantChat(
+        {
+          message: params.promptText,
+          history: historyPayload,
+          language: selectedLang === 'auto' ? 'auto' : selectedLang || language || 'auto',
+          useWebSearch,
+          responseLength,
+          attachments: effectiveAttachments,
         },
-      });
-
-      const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: result.reply,
-        timestamp: Date.now(),
-        topicCategory: result.topicCategory,
-        isCybersecurityTopic: result.isCybersecurityTopic,
-        scamRiskScore: result.scamRiskScore,
-        riskVerdict: result.riskVerdict,
-        indicators: result.indicators,
-        safetyTips: result.safetyTips,
-        instantProtectionSteps: result.instantProtectionSteps,
-        followUpSuggestions: result.followUpSuggestions,
-        langCode: result.detectedLanguage?.code || (selectedLang === 'auto' ? language : selectedLang),
-        langName: result.detectedLanguage?.name,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+        {
+          onStatus: (status) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, statusNote: status } : m))
+            );
+          },
+          onDelta: (chunk) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? { ...m, statusNote: undefined, text: `${m.text}${chunk}` }
+                  : m
+              )
+            );
+          },
+          onSources: (sources) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, sources } : m))
+            );
+          },
+          onRetryAttempt: (attempt, max) => {
+            setRetryNotice(`Server busy — retrying automatically (${attempt}/${max})...`);
+          },
+          onDone: (meta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      isStreaming: false,
+                      statusNote: undefined,
+                      langCode: meta.detectedLanguage?.code,
+                      riskBanner: meta.riskBanner,
+                      followUps: meta.followUps,
+                      usedWebSearch: meta.usedWebSearch,
+                    }
+                  : m
+              )
+            );
+          },
+        },
+        ctrl.signal
+      );
     } catch (err: any) {
-      setError(err?.message || 'Unable to reach CyberShield AI Assistant right now.');
-      setLastFailedPayload({ text: question, image: attachedNow });
+      if (err?.name === 'AbortError') return;
+      setError(err?.message || 'Unable to reach CyberShield AI Assistant.');
+      setMessages((prev) =>
+        prev.filter((m) => !(m.id === assistantMsgId && !m.text.trim()))
+      );
     } finally {
-      setIsLoading(false);
+      setIsGenerating(false);
       setRetryNotice(null);
+      abortCtrlRef.current = null;
     }
+  };
+
+  const handleSend = async (overrideText?: string, forceWeb?: boolean, forceVisual?: boolean) => {
+    const promptText = (overrideText ?? input).trim();
+    const attachmentsNow = overrideText === undefined ? pendingAttachments : [];
+    if ((!promptText && attachmentsNow.length === 0) || isGenerating) return;
+
+    if (forceWeb !== undefined) setUseWebSearch(forceWeb);
+    if (overrideText === undefined) {
+      setInput('');
+      setPendingAttachments([]);
+    }
+
+    await executeAssistantTurn({
+      promptText,
+      attachments: attachmentsNow,
+      baseMessages: messages,
+      forceVisual,
+    });
+  };
+
+  const handleRegenerate = async (assistantIndex: number) => {
+    if (isGenerating) return;
+    let userIdx = assistantIndex - 1;
+    while (userIdx >= 0 && messages[userIdx].role !== 'user') {
+      userIdx--;
+    }
+    if (userIdx < 0) return;
+    const targetUserMsg = messages[userIdx];
+    const priorHistory = messages.slice(0, userIdx);
+    const restoredAtts: AssistantAttachment[] = (targetUserMsg.attachments || []).map((a, idx) => ({
+      id: `regen-${idx}`,
+      name: a.name,
+      mimeType: a.mimeType,
+      category: a.category,
+      sizeBytes: 0,
+      summaryLabel: a.summaryLabel,
+      base64: a.base64,
+      previewUrl: a.previewUrl,
+      textContent: a.textContent,
+    }));
+
+    await executeAssistantTurn({
+      promptText: targetUserMsg.text,
+      attachments: restoredAtts,
+      baseMessages: priorHistory,
+      forceVisual: Boolean(messages[assistantIndex]?.svgMarkup),
+    });
+  };
+
+  const handleSaveEditedUserMessage = async (msgIndex: number) => {
+    const trimmed = editingDraftText.trim();
+    if (!trimmed || isGenerating) return;
+    const target = messages[msgIndex];
+    const prior = messages.slice(0, msgIndex);
+    const restoredAtts: AssistantAttachment[] = (target.attachments || []).map((a, idx) => ({
+      id: `edit-${idx}`,
+      name: a.name,
+      mimeType: a.mimeType,
+      category: a.category,
+      sizeBytes: 0,
+      summaryLabel: a.summaryLabel,
+      base64: a.base64,
+      previewUrl: a.previewUrl,
+      textContent: a.textContent,
+    }));
+
+    setEditingMsgId(null);
+    setEditingDraftText('');
+    await executeAssistantTurn({
+      promptText: trimmed,
+      attachments: restoredAtts,
+      baseMessages: prior,
+    });
   };
 
   const handleToggleVoiceInput = () => {
@@ -493,20 +655,17 @@ export const CyberAssistantWidget: React.FC = () => {
       return;
     }
 
+    // Interrupt active AI TTS output immediately when starting microphone capture
+    handleStopSpeech();
     setError(null);
     setIsRecording(true);
     const captureLang = selectedLang === 'auto' ? language || 'auto' : selectedLang;
     voiceCaptureRef.current = startAssistantVoiceInput({
       languageCode: captureLang,
-      onInterim: (interimText) => {
-        setInput(interimText);
-      },
-      onFinal: (finalText) => {
-        setInput((prev) => (prev.trim() && prev !== finalText ? `${prev.trim()} ${finalText}` : finalText));
-      },
-      onError: (msg) => {
-        setError(msg);
-      },
+      onInterim: (interim) => setInput(interim),
+      onFinal: (finalText) =>
+        setInput((prev) => (prev.trim() && prev !== finalText ? `${prev.trim()} ${finalText}` : finalText)),
+      onError: (msg) => setError(msg),
       onEnd: () => {
         setIsRecording(false);
         voiceCaptureRef.current = null;
@@ -526,110 +685,183 @@ export const CyberAssistantWidget: React.FC = () => {
       }
     }
 
-    const spokenText = [
-      msg.text,
-      ...(msg.instantProtectionSteps?.length ? msg.instantProtectionSteps : msg.safetyTips || []),
-    ]
-      .filter(Boolean)
-      .join('. ');
+    const plainSpeechText = msg.text
+      .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
+      .replace(/[*_`>#]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
     setSpeakingMsgId(msg.id);
     void assistantSpeech.play(
-      spokenText,
+      plainSpeechText,
       msg.langCode || (selectedLang === 'auto' ? language : selectedLang),
       {
         onStateChange: (next) => {
           setSpeechState(next);
           if (next === 'idle') setSpeakingMsgId(null);
         },
-        onError: (errText) => {
-          setError(errText);
-        },
+        onError: (errText) => setError(errText),
       }
     );
   };
 
-  const handleStopSpeech = () => {
-    assistantSpeech.stop();
-    setSpeakingMsgId(null);
-    setSpeechState('idle');
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    } catch {
+      // Ignore clipboard restrictions
+    }
+  };
+
+  const handleFeedback = (msgId: string, vote: 'up' | 'down') => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, feedback: m.feedback === vote ? null : vote } : m
+      )
+    );
+  };
+
+  const handleDownloadSvg = (svg: string, title = 'cybershield-visual') => {
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.svg`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadSvgAsPng = (svg: string, title = 'cybershield-visual') => {
+    const img = new Image();
+    const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1200;
+      canvas.height = 750;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.fillStyle = '#040A1E';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+      a.click();
+    };
+    img.src = svgUrl;
   };
 
   const handleNewChat = () => {
-    assistantSpeech.stop();
-    setSpeakingMsgId(null);
-    setSpeechState('idle');
+    abortCtrlRef.current?.abort();
+    handleStopSpeech();
+    setIsGenerating(false);
     setMessages([]);
-    setPendingImage(null);
-    setActiveFollowUpImage(null);
+    setPendingAttachments([]);
     setError(null);
-    setLastFailedPayload(null);
+    setRetryNotice(null);
+    setEditingMsgId(null);
     setCurrentSessionId(`chat-${Date.now()}`);
   };
 
-  const handleLoadSession = (session: ChatSession) => {
-    assistantSpeech.stop();
-    setSpeakingMsgId(null);
-    setSpeechState('idle');
-    setCurrentSessionId(session.id);
-    setMessages(session.messages);
-    setActiveFollowUpImage(null);
-    setPendingImage(null);
+  const handleLoadSession = (s: ChatSession) => {
+    abortCtrlRef.current?.abort();
+    handleStopSpeech();
+    setIsGenerating(false);
+    setCurrentSessionId(s.id);
+    setMessages(s.messages);
+    setPendingAttachments([]);
     setError(null);
     setShowHistory(false);
   };
 
-  const handleDeleteSession = (sessionId: string, e: React.MouseEvent) => {
+  const handleDeleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setSessions((prev) => {
-      const next = prev.filter((s) => s.id !== sessionId);
+      const next = prev.filter((s) => s.id !== id);
       persistSessions(next);
       return next;
     });
-    if (sessionId === currentSessionId) {
-      handleNewChat();
-    }
+    if (id === currentSessionId) handleNewChat();
   };
 
-  const handleCopyProtection = async (msg: ChatMessage) => {
-    const steps = msg.instantProtectionSteps?.length ? msg.instantProtectionSteps : msg.safetyTips || [];
-    const textToCopy = `${msg.text}\n\nInstant Protection Steps:\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`;
-    try {
-      await navigator.clipboard.writeText(textToCopy);
-      setCopiedId(msg.id);
-      setTimeout(() => setCopiedId((cur) => (cur === msg.id ? null : cur)), 2000);
-    } catch {
-      // Ignore clipboard permission restrictions
-    }
+  const cycleSizeMode = () => {
+    setSizeMode((prev) => (prev === 'compact' ? 'wide' : prev === 'wide' ? 'full' : 'compact'));
   };
 
-  const canSend = (Boolean(input.trim()) || Boolean(pendingImage)) && !isLoading;
+  const dialogDimensions =
+    sizeMode === 'full'
+      ? 'w-[calc(100vw-2rem)] h-[90vh] max-h-[900px]'
+      : sizeMode === 'wide'
+        ? 'w-[calc(100vw-2rem)] sm:w-[820px] h-[85vh] max-h-[780px]'
+        : 'w-[calc(100vw-2rem)] sm:w-[465px] h-[82vh] max-h-[700px]';
+
+  const canSend =
+    (Boolean(input.trim()) || pendingAttachments.length > 0) && !isGenerating && !isParsingFile;
 
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end">
+      {editingImageAttachment && (
+        <ImageAdjustModal
+          attachment={editingImageAttachment}
+          isLight={isLightTheme}
+          onApply={(updated) => {
+            setPendingAttachments((prev) =>
+              prev.map((a) => (a.id === updated.id ? updated : a))
+            );
+          }}
+          onClose={() => setEditingImageAttachment(null)}
+        />
+      )}
+
       {isOpen && (
         <div
           role="dialog"
           aria-label="CyberShield AI Assistant"
-          className={`mb-3 flex flex-col rounded-2xl bg-[#060B1E]/95 backdrop-blur-xl border border-cyan-400/35 shadow-[0_24px_80px_rgba(2,6,23,0.9)] text-slate-100 overflow-hidden transition-all duration-200 animate-fadeIn ${
-            isExpanded
-              ? 'w-[calc(100vw-2rem)] sm:w-[760px] h-[84vh] max-h-[760px]'
-              : 'w-[calc(100vw-2rem)] sm:w-[445px] h-[80vh] max-h-[670px]'
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFile(true);
+          }}
+          onDragLeave={() => setIsDraggingFile(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFile(false);
+            if (e.dataTransfer?.files?.length) {
+              void handleAttachFiles(e.dataTransfer.files);
+            }
+          }}
+          className={`mb-3 flex flex-col rounded-2xl border shadow-[0_24px_80px_rgba(2,6,23,0.85)] overflow-hidden transition-all duration-200 animate-fadeIn ${dialogDimensions} ${
+            isLightTheme
+              ? 'bg-white border-slate-300 text-slate-900'
+              : 'bg-[#040A1E]/98 border-cyan-400/35 text-slate-100'
           }`}
         >
-          {/* Top Bar */}
-          <div className="px-4 py-3 bg-gradient-to-r from-[#0B163B] via-[#121647] to-[#08223C] border-b border-cyan-400/25 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <CyberOrb3D size="md" active={isLoading || isRecording} />
+          {/* Top Header */}
+          <div
+            className={`px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0 ${
+              isLightTheme
+                ? 'bg-gradient-to-r from-slate-50 via-blue-50 to-indigo-50 border-slate-200'
+                : 'bg-gradient-to-r from-[#0B163B] via-[#121647] to-[#08223C] border-cyan-400/25'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CyberOrb3D size="md" active={isGenerating || isRecording} />
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-extrabold text-white tracking-tight truncate">
-                    CyberShield AI Assistant
-                  </h2>
-                </div>
-                <div className="flex items-center gap-1.5 text-[11px] text-cyan-300/90 truncate">
+                <h2
+                  className={`text-sm font-extrabold tracking-tight truncate ${
+                    isLightTheme ? 'text-slate-900' : 'text-white'
+                  }`}
+                >
+                  CyberShield AI
+                </h2>
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] truncate ${
+                    isLightTheme ? 'text-blue-700' : 'text-cyan-300/90'
+                  }`}
+                >
                   <Lock className="w-3 h-3 shrink-0" />
-                  <span className="truncate">Cybersecurity & Scam Defense</span>
+                  <span className="truncate">Smart Chat, Docs, Vision & Search</span>
                 </div>
               </div>
             </div>
@@ -638,121 +870,214 @@ export const CyberAssistantWidget: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}
-                title="Chat History"
+                title="Conversations & Search"
                 aria-label="Toggle chat history"
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   showHistory
-                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                    ? isLightTheme
+                      ? 'bg-blue-100 text-blue-900 border border-blue-300'
+                      : 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                    : isLightTheme
+                      ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
                 }`}
               >
                 <History className="w-4 h-4" />
-                <span className="hidden sm:inline whitespace-nowrap">
-                  History ({sessions.length})
-                </span>
+                <span className="hidden sm:inline whitespace-nowrap">Chats ({sessions.length})</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleNewChat}
-                title="Start New Chat"
-                aria-label="Start new chat"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                title="New Chat"
+                aria-label="New chat"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isLightTheme
+                    ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
               >
                 <Plus className="w-4 h-4" />
               </button>
 
               <button
                 type="button"
-                onClick={() => setIsExpanded((v) => !v)}
-                title={isExpanded ? 'Compact view' : 'Expand workspace'}
-                aria-label={isExpanded ? 'Compact view' : 'Expand workspace'}
-                className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                onClick={() => setIsLightTheme((t) => !t)}
+                title={isLightTheme ? 'Switch to 3D Dark Mode' : 'Switch to Light Mode'}
+                aria-label={isLightTheme ? 'Switch to dark mode' : 'Switch to light mode'}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isLightTheme
+                    ? 'text-slate-700 hover:bg-slate-200/70'
+                    : 'text-cyan-300 hover:bg-white/10'
+                }`}
               >
-                {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                {isLightTheme ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={cycleSizeMode}
+                title="Resize workspace"
+                aria-label="Resize assistant window"
+                className={`hidden sm:inline-flex p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isLightTheme
+                    ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                {sizeMode === 'full' ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
                 aria-label="Close assistant"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isLightTheme
+                    ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Language Selector & Live Scam Detector Bar */}
-          <div className="px-3.5 py-2 bg-[#070E27] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-1.5">
-              <Languages className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          {/* Language, Length & Live Scam Check Bar */}
+          <div
+            className={`px-3.5 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+              isLightTheme
+                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                : 'bg-[#070E27] border-white/10 text-slate-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1">
+                <Languages className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                <select
+                  aria-label="Assistant language"
+                  value={selectedLang}
+                  onChange={(e) => setSelectedLang(e.target.value)}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-medium border focus:outline-none cursor-pointer ${
+                    isLightTheme
+                      ? 'bg-white border-slate-300 text-slate-800 focus:border-blue-500'
+                      : 'bg-[#0B173B] border-cyan-400/25 text-slate-100 focus:border-cyan-400'
+                  }`}
+                >
+                  {LANGUAGE_CHOICES.map((lc) => (
+                    <option key={lc.code} value={lc.code}>
+                      {lc.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <select
-                aria-label="Assistant language"
-                value={selectedLang}
-                onChange={(e) => setSelectedLang(e.target.value)}
-                className="bg-[#0B173B] border border-cyan-400/25 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-100 focus:outline-none focus:border-cyan-400 cursor-pointer"
+                aria-label="Response depth"
+                value={responseLength}
+                onChange={(e) => setResponseLength(e.target.value as any)}
+                className={`rounded-lg px-2 py-1 text-[11px] font-medium border focus:outline-none cursor-pointer ${
+                  isLightTheme
+                    ? 'bg-white border-slate-300 text-slate-800'
+                    : 'bg-[#0B173B] border-cyan-400/25 text-slate-100'
+                }`}
               >
-                {LANGUAGE_CHOICES.map((lc) => (
-                  <option key={lc.code} value={lc.code}>
-                    {lc.label}
-                  </option>
-                ))}
+                <option value="balanced">Balanced Depth</option>
+                <option value="concise">Short & Fast</option>
+                <option value="detailed">Detailed Explanation</option>
               </select>
             </div>
 
-            {/* Live Scam Risk Meter */}
-            {liveRiskPanel ? (
-              (() => {
-                const theme = getVerdictTheme(liveRiskPanel.verdict, liveRiskPanel.score);
-                return (
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-[11px] text-slate-400 whitespace-nowrap">
-                      {liveRiskPanel.source}:
-                    </span>
-                    <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${theme.barClass}`}
-                        style={{ width: `${Math.max(8, liveRiskPanel.score)}%` }}
-                      />
-                    </div>
-                    <span className={`text-[11px] font-bold font-mono tabular-nums ${theme.textClass}`}>
-                      {liveRiskPanel.score}/100 · {theme.label}
-                    </span>
-                  </div>
-                );
-              })()
+            {liveDraftSignal ? (
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums font-bold">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                <span className={liveDraftSignal.score >= 60 ? 'text-rose-400' : 'text-amber-400'}>
+                  Draft Risk {liveDraftSignal.score}/100
+                </span>
+              </div>
             ) : (
-              <span className="text-[11px] text-slate-400">
-                Live Risk Detector Ready
+              <span className={`text-[11px] ${isLightTheme ? 'text-slate-500' : 'text-slate-400'}`}>
+                {useWebSearch ? 'Web Search Enabled' : visualStudioMode ? 'Visual Studio Active' : 'Ready'}
               </span>
             )}
           </div>
 
-          {/* Main Body (Optional History Sidebar + Chat Stream) */}
-          <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* Saved Chat History Panel */}
+          {/* Workspace Body (3D Futuristic Dark Backdrop OR Crisp Light Surface + History + Chat) */}
+          <div
+            className={`relative flex-1 flex min-h-0 overflow-hidden ${
+              isLightTheme ? 'bg-[#F8FAFC]' : 'bg-[#040A1E]'
+            }`}
+          >
+            {!isLightTheme && (
+              <Assistant3DBackground
+                active={isGenerating || isRecording}
+                hasMessages={messages.length > 0}
+                isExpanded={sizeMode !== 'compact'}
+              />
+            )}
+
+            {/* Drag-and-drop overlay */}
+            {isDraggingFile && (
+              <div className="absolute inset-0 z-30 bg-cyan-950/85 border-2 border-dashed border-cyan-400 flex flex-col items-center justify-center gap-2 text-cyan-200 pointer-events-none">
+                <Paperclip className="w-8 h-8" />
+                <p className="text-sm font-bold">Drop PDF, DOCX, PPTX, TXT, or Images here</p>
+              </div>
+            )}
+
+            {/* Saved Conversation History & Search Sidebar */}
             {showHistory && (
-              <aside className="w-full sm:w-64 shrink-0 border-r border-white/10 bg-[#05091A] flex flex-col min-h-0">
-                <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
-                  <span className="text-xs font-bold text-cyan-200">Saved Conversations</span>
-                  <button
-                    type="button"
-                    onClick={handleNewChat}
-                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer"
-                  >
-                    + New
-                  </button>
+              <aside
+                className={`relative z-10 w-full sm:w-64 shrink-0 border-r flex flex-col min-h-0 ${
+                  isLightTheme
+                    ? 'bg-white border-slate-200'
+                    : 'bg-[#050C24]/95 border-cyan-400/20'
+                }`}
+              >
+                <div
+                  className={`p-2.5 border-b space-y-2 ${
+                    isLightTheme ? 'border-slate-200' : 'border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-bold">Chat History</span>
+                    <button
+                      type="button"
+                      onClick={handleNewChat}
+                      className="text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                    >
+                      + New Chat
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Search conversations..."
+                      className={`w-full pl-8 pr-2.5 py-1.5 rounded-lg border text-xs focus:outline-none ${
+                        isLightTheme
+                          ? 'bg-slate-50 border-slate-200 text-slate-800 focus:border-blue-500'
+                          : 'bg-[#0B173D] border-cyan-400/20 text-slate-100 focus:border-cyan-400'
+                      }`}
+                    />
+                  </div>
                 </div>
+
                 <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-                  {sessions.length === 0 ? (
+                  {filteredSessions.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-400">
-                      Your conversations are saved automatically so you can revisit them anytime.
+                      {sessions.length === 0
+                        ? 'Your conversations are saved here automatically.'
+                        : 'No chats matched your search.'}
                     </div>
                   ) : (
-                    sessions.map((s) => {
+                    filteredSessions.map((s) => {
                       const active = s.id === currentSessionId;
-                      const vt = getVerdictTheme(s.lastVerdict, s.lastRiskScore);
                       return (
                         <div
                           key={s.id}
@@ -764,29 +1089,25 @@ export const CyberAssistantWidget: React.FC = () => {
                           }}
                           className={`group p-2.5 rounded-xl border transition-colors cursor-pointer flex items-start justify-between gap-2 ${
                             active
-                              ? 'bg-cyan-500/15 border-cyan-400/40'
-                              : 'bg-white/5 border-transparent hover:border-white/15'
+                              ? isLightTheme
+                                ? 'bg-blue-50 border-blue-300 text-blue-950'
+                                : 'bg-cyan-500/15 border-cyan-400/40 text-white'
+                              : isLightTheme
+                                ? 'bg-transparent border-transparent hover:bg-slate-100 text-slate-700'
+                                : 'bg-white/5 border-transparent hover:border-white/15 text-slate-200'
                           }`}
                         >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="text-xs font-semibold text-slate-100 truncate">
-                              {s.title}
-                            </div>
-                            <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                              <span className="font-mono tabular-nums">
-                                {new Date(s.updatedAt).toLocaleDateString()}
-                              </span>
-                              <span>·</span>
-                              <span className={`font-semibold ${vt.textClass}`}>
-                                {s.lastRiskScore > 0 ? `Risk ${s.lastRiskScore}%` : vt.label}
-                              </span>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="text-xs font-semibold truncate">{s.title}</div>
+                            <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                              {s.messages.length} msgs · {new Date(s.updatedAt).toLocaleDateString()}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={(e) => handleDeleteSession(s.id, e)}
                             aria-label="Delete conversation"
-                            className="p-1 rounded-md text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -798,292 +1119,413 @@ export const CyberAssistantWidget: React.FC = () => {
               </aside>
             )}
 
-            {/* Chat Conversation Feed */}
+            {/* Main Conversation Feed */}
             <div
               ref={scrollRef}
-              className={`flex-1 overflow-y-auto p-3.5 space-y-3.5 min-w-0 ${
+              className={`relative z-10 flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4 min-w-0 ${
                 showHistory ? 'hidden sm:block' : 'block'
               }`}
             >
-              {/* Welcome & Quick Actions */}
+              {/* Welcome State */}
               {messages.length === 0 && (
-                <div className="space-y-3">
-                  <div className="p-3.5 rounded-xl bg-gradient-to-br from-[#0B173D] to-[#11153A] border border-cyan-400/25 space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-cyan-300">
+                <div className="max-w-2xl mx-auto space-y-4 pt-2">
+                  <div
+                    className={`p-4 rounded-2xl border space-y-2 ${
+                      isLightTheme
+                        ? 'bg-white border-slate-200 shadow-sm'
+                        : 'bg-[#071333]/90 border-cyan-400/30 shadow-[0_12px_32px_rgba(2,6,23,0.7)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-sm font-bold text-cyan-500">
                       <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Upload Screenshots, Speak, or Ask Any Scam Question</span>
+                      <span>Ask Anything, Upload Files, Search the Web, or Create Visuals</span>
                     </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      Send suspicious SMS, UPI payment requests, QR code screenshots, or ask in any language. I detect risk scores live and guide immediate protection steps.
+                    <p
+                      className={`text-xs sm:text-[13px] leading-relaxed ${
+                        isLightTheme ? 'text-slate-600' : 'text-slate-300'
+                      }`}
+                    >
+                      Get fast streaming answers for coding, math, screenshots, PDF/DOCX/PPT/TXT documents, live web topics, voice conversations, and cybersecurity checks.
                     </p>
                   </div>
 
-                  {/* Quick Actions Grid */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold text-slate-400">
-                      Quick Threat Checks
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {QUICK_SCAM_ACTIONS.map((qa) => {
-                        const Icon = qa.icon;
-                        return (
-                          <button
-                            key={qa.id}
-                            type="button"
-                            onClick={() => void handleSend(qa.prompt)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0B1535] border text-xs font-semibold transition-all hover:-translate-y-0.5 cursor-pointer whitespace-nowrap ${qa.accent}`}
-                          >
-                            <Icon className="w-3.5 h-3.5 shrink-0" />
-                            <span>{qa.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {QUICK_STARTERS.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.action === 'upload') {
+                              fileInputRef.current?.click();
+                            } else if (item.action === 'web') {
+                              void handleSend(item.prompt, true, false);
+                            } else if (item.action === 'visual') {
+                              setVisualStudioMode(true);
+                              void handleSend(item.prompt, false, true);
+                            } else {
+                              void handleSend(item.prompt, false, false);
+                            }
+                          }}
+                          className={`p-3 rounded-xl border text-left flex items-center gap-2.5 text-xs font-semibold transition-all hover:-translate-y-0.5 cursor-pointer ${
+                            isLightTheme
+                              ? 'bg-white border-slate-200 hover:border-blue-400 text-slate-800 shadow-sm'
+                              : 'bg-[#081434]/92 border-cyan-400/25 hover:border-cyan-300/60 text-slate-100 shadow-sm'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4 text-cyan-400 shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {/* Compact Quick Actions row even during active chat */}
-              {messages.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {QUICK_SCAM_ACTIONS.map((qa) => {
-                    const Icon = qa.icon;
-                    return (
-                      <button
-                        key={qa.id}
-                        type="button"
-                        onClick={() => void handleSend(qa.prompt)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B1535] border text-[11px] font-medium shrink-0 transition-colors cursor-pointer ${qa.accent}`}
-                      >
-                        <Icon className="w-3 h-3 shrink-0" />
-                        <span>{qa.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Message List */}
+              {/* Message Feed */}
               {messages.map((msg, idx) => {
-                const isLastAssistant =
-                  msg.role === 'assistant' && idx === messages.length - 1;
-                const isThisSpeaking = speakingMsgId === msg.id;
-
                 if (msg.role === 'user') {
+                  const isEditingThis = editingMsgId === msg.id;
                   return (
-                    <div key={msg.id} className="flex flex-col items-end gap-1.5">
-                      <div className="max-w-[86%] px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-gradient-to-r from-violet-600 to-cyan-600 text-white text-xs leading-relaxed shadow-md space-y-2">
-                        {msg.imagePreview && (
-                          <img
-                            src={msg.imagePreview}
-                            alt={msg.imageName || 'Uploaded scam screenshot'}
-                            className="max-h-44 rounded-xl border border-white/25 object-contain bg-black/30"
-                          />
+                    <div key={msg.id} className="flex flex-col items-end gap-1.5 group">
+                      <div className="max-w-[88%] space-y-2">
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            {msg.attachments.map((att, aIdx) => (
+                              <div
+                                key={aIdx}
+                                className="rounded-xl overflow-hidden border border-cyan-400/35 bg-[#091538] text-white text-[11px] flex items-center gap-2 px-2.5 py-1.5"
+                              >
+                                {att.previewUrl ? (
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className="w-10 h-10 rounded-md object-cover"
+                                  />
+                                ) : (
+                                  <FileText className="w-4 h-4 text-cyan-300 shrink-0" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-semibold truncate max-w-[160px]">{att.name}</div>
+                                  <div className="text-[10px] text-cyan-200/80">{att.summaryLabel}</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         )}
-                        <p className="whitespace-pre-line">{msg.text}</p>
+
+                        {isEditingThis ? (
+                          <div
+                            className={`p-3 rounded-2xl border space-y-2 min-w-[260px] ${
+                              isLightTheme
+                                ? 'bg-white border-blue-400 text-slate-900'
+                                : 'bg-[#0B173D] border-cyan-400 text-white'
+                            }`}
+                          >
+                            <textarea
+                              value={editingDraftText}
+                              onChange={(e) => setEditingDraftText(e.target.value)}
+                              rows={3}
+                              className="w-full bg-transparent text-xs focus:outline-none resize-y"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMsgId(null)}
+                                className="px-2.5 py-1 rounded-lg text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveEditedUserMessage(idx)}
+                                className="px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs cursor-pointer"
+                              >
+                                Save & Resend
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="px-4 py-2.5 rounded-2xl rounded-br-sm bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 text-white text-xs sm:text-[13px] leading-relaxed shadow-md">
+                            <p className="whitespace-pre-line">{msg.text}</p>
+                          </div>
+                        )}
+
+                        {!isEditingThis && !isGenerating && (
+                          <div className="flex justify-end gap-1 opacity-75 group-hover:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyText(msg.id, msg.text)}
+                              title="Copy message"
+                              className="p-1 rounded-md text-slate-400 hover:text-cyan-400 cursor-pointer"
+                            >
+                              {copiedId === msg.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMsgId(msg.id);
+                                setEditingDraftText(msg.text);
+                              }}
+                              title="Edit & resend"
+                              className="p-1 rounded-md text-slate-400 hover:text-cyan-400 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
                 }
 
-                const vt = getVerdictTheme(msg.riskVerdict || 'INFO', msg.scamRiskScore || 0);
-                const protectionList =
-                  msg.instantProtectionSteps && msg.instantProtectionSteps.length > 0
-                    ? msg.instantProtectionSteps
-                    : msg.safetyTips || [];
+                // Assistant Message
+                const isLastAssistant = idx === messages.length - 1;
+                const isThisSpeaking = speakingMsgId === msg.id;
 
                 return (
                   <div key={msg.id} className="flex flex-col items-start gap-2">
-                    <div className="w-full max-w-[96%] p-3.5 rounded-2xl rounded-bl-sm bg-[#0B1433] border border-cyan-400/20 space-y-3">
-                      {/* Header Row + Voice Output Controls (Play / Pause / Stop) */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-                        <div className="flex items-center gap-2 text-[11px] text-slate-300 min-w-0">
-                          <span
-                            className={`font-bold truncate ${
-                              msg.isCybersecurityTopic === false
-                                ? 'text-amber-300'
-                                : 'text-cyan-300'
-                            }`}
-                          >
-                            {msg.topicCategory || 'Cybersecurity'}
+                    <div
+                      className={`w-full max-w-[96%] p-4 rounded-2xl rounded-bl-sm border space-y-3 ${
+                        isLightTheme
+                          ? 'bg-white border-slate-200 shadow-sm text-slate-800'
+                          : 'bg-[#081332]/94 border-cyan-400/25 shadow-[0_12px_32px_rgba(2,6,23,0.7)] text-slate-100'
+                      }`}
+                    >
+                      {/* Optional Scam Risk Banner when cybersecurity threat detected */}
+                      {msg.riskBanner?.showBanner && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-400/40 flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-amber-400">
+                            <ShieldAlert className="w-4 h-4 shrink-0" />
+                            <span>{msg.riskBanner.label}</span>
                           </span>
-                          {msg.langName && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-slate-400">{msg.langName}</span>
-                            </>
-                          )}
-                        </div>
-
-                        {/* Play / Pause / Stop Audio Controls */}
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handlePlayMessage(msg)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-[11px] font-semibold text-cyan-200 cursor-pointer"
-                            title={
-                              isThisSpeaking && speechState === 'playing'
-                                ? 'Pause speech'
-                                : isThisSpeaking && speechState === 'paused'
-                                  ? 'Resume speech'
-                                  : 'Read response aloud'
-                            }
-                          >
-                            {isThisSpeaking && speechState === 'playing' ? (
-                              <>
-                                <Pause className="w-3 h-3" />
-                                <span>Pause</span>
-                              </>
-                            ) : isThisSpeaking && speechState === 'paused' ? (
-                              <>
-                                <Play className="w-3 h-3" />
-                                <span>Resume</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3 h-3" />
-                                <span>Play</span>
-                              </>
-                            )}
-                          </button>
-
-                          {isThisSpeaking && speechState !== 'idle' && (
-                            <button
-                              type="button"
-                              onClick={handleStopSpeech}
-                              aria-label="Stop playback"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-semibold text-rose-200 cursor-pointer"
-                            >
-                              <Square className="w-3 h-3 fill-current" />
-                              <span>Stop</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyProtection(msg)}
-                            aria-label="Copy advice"
-                            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-                            title="Copy response & steps"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Scam Risk Gauge inside analysis message */}
-                      {msg.isCybersecurityTopic !== false &&
-                        (msg.scamRiskScore !== undefined && (msg.scamRiskScore > 0 || msg.riskVerdict === 'SAFE')) && (
-                          <div className={`p-2.5 rounded-xl border ${vt.bgClass} ${vt.borderClass} space-y-2`}>
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className={`inline-flex items-center gap-1.5 font-bold ${vt.textClass}`}>
-                                {msg.riskVerdict === 'SAFE' ? (
-                                  <ShieldCheck className="w-4 h-4" />
-                                ) : (
-                                  <ShieldAlert className="w-4 h-4" />
-                                )}
-                                {vt.label}
-                              </span>
-                              <span className={`font-mono font-bold tabular-nums ${vt.textClass}`}>
-                                {msg.scamRiskScore}/100 Risk
-                              </span>
-                            </div>
-
-                            <div className="w-full h-1.5 rounded-full bg-slate-900/80 overflow-hidden">
-                              <div
-                                className={`h-full transition-all duration-300 ${vt.barClass}`}
-                                style={{ width: `${Math.max(0, Math.min(100, msg.scamRiskScore ?? 0))}%` }}
-                              />
-                            </div>
-
-                            {msg.indicators && msg.indicators.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                                {msg.indicators.map((ind, indIdx) => (
-                                  <span
-                                    key={indIdx}
-                                    className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md border ${
-                                      ind.status === 'suspicious'
-                                        ? 'bg-rose-500/10 border-rose-400/30 text-rose-200'
-                                        : 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
-                                    }`}
-                                  >
-                                    {ind.status === 'suspicious' ? (
-                                      <AlertTriangle className="w-3 h-3 text-rose-400 shrink-0" />
-                                    ) : (
-                                      <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                                    )}
-                                    <span>{ind.label}</span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                      {/* Main AI Reply */}
-                      <p className="text-xs text-slate-100 leading-relaxed whitespace-pre-line">
-                        {msg.text}
-                      </p>
-
-                      {/* Instant Protection Steps */}
-                      {protectionList.length > 0 && (
-                        <div className="pt-2 border-t border-white/10 space-y-1.5">
-                          <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Instant Protection & Reporting Steps</span>
-                          </div>
-                          <ul className="space-y-1">
-                            {protectionList.map((step, sIdx) => (
-                              <li
-                                key={sIdx}
-                                className="flex items-start gap-1.5 text-[11px] text-emerald-100 leading-relaxed"
-                              >
-                                <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 mt-0.5" />
-                                <span>{step}</span>
-                              </li>
-                            ))}
-                          </ul>
+                          <span className="font-mono font-bold tabular-nums text-amber-300">
+                            Risk {msg.riskBanner.score}/100
+                          </span>
                         </div>
                       )}
 
-                      {/* Smart Follow-up Suggestions */}
-                      {isLastAssistant &&
-                        msg.followUpSuggestions &&
-                        msg.followUpSuggestions.length > 0 && (
-                          <div className="pt-2 border-t border-white/10 space-y-1.5">
-                            <div className="text-[11px] font-semibold text-cyan-300">
-                              Smart Follow-Up Questions
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {msg.followUpSuggestions.map((fup, fIdx) => (
-                                <button
-                                  key={fIdx}
-                                  type="button"
-                                  onClick={() => void handleSend(fup)}
-                                  className="text-left inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-[11px] text-cyan-200 transition-colors cursor-pointer"
-                                >
-                                  <Sparkles className="w-3 h-3 shrink-0" />
-                                  <span>{fup}</span>
-                                </button>
-                              ))}
+                      {/* Status indicator while waiting for first token */}
+                      {msg.isStreaming && !msg.text && (
+                        <div className="flex items-center gap-2 text-xs text-cyan-400">
+                          <div className="w-4 h-4 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" />
+                          <span>{retryNotice || msg.statusNote || 'Generating response...'}</span>
+                        </div>
+                      )}
+
+                      {/* Rendered Markdown Response */}
+                      {msg.text && <MarkdownRenderer content={msg.text} isLight={isLightTheme} />}
+
+                      {/* Vector SVG Visual Card (when generated or edited) */}
+                      {msg.svgMarkup && (
+                        <div
+                          className={`rounded-xl border overflow-hidden ${
+                            isLightTheme
+                              ? 'border-slate-200 bg-slate-50'
+                              : 'border-cyan-400/30 bg-[#04091B]'
+                          }`}
+                        >
+                          <img
+                            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(msg.svgMarkup)}`}
+                            alt={msg.visualTitle || 'Generated Visual Diagram'}
+                            className="w-full max-h-64 object-contain bg-[#04091B]"
+                          />
+                          <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 text-[11px]">
+                            <span className="font-semibold truncate">{msg.visualTitle || 'Vector Visual'}</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadSvg(msg.svgMarkup!, msg.visualTitle)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>SVG</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadSvgAsPng(msg.svgMarkup!, msg.visualTitle)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-500/15 text-blue-300 hover:bg-blue-500/25 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>PNG</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVisualStudioMode(true);
+                                  setInput('Modify the visual: ');
+                                  textareaRef.current?.focus();
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-purple-500/15 text-purple-300 hover:bg-purple-500/25 cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Modify</span>
+                              </button>
                             </div>
                           </div>
-                        )}
+                        </div>
+                      )}
+
+                      {/* Grounded Web Search Sources */}
+                      {msg.sources && msg.sources.length > 0 && (
+                        <div className="pt-2 border-t border-white/10 space-y-1.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-400">
+                            <Globe className="w-3.5 h-3.5" />
+                            <span>Web Sources</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {msg.sources.map((src, sIdx) => (
+                              <a
+                                key={sIdx}
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] transition-colors max-w-[240px] ${
+                                  isLightTheme
+                                    ? 'bg-slate-100 border-slate-200 text-blue-700 hover:bg-blue-50'
+                                    : 'bg-[#0B173D] border-cyan-400/25 text-cyan-200 hover:border-cyan-300'
+                                }`}
+                              >
+                                <span className="truncate">{src.title}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Action Footer: Copy, Regenerate, Voice Play/Pause/Stop, Like/Dislike */}
+                      {!msg.isStreaming && msg.text && (
+                        <div
+                          className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 ${
+                            isLightTheme ? 'border-slate-200' : 'border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyText(msg.id, msg.text)}
+                              title="Copy response"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-cyan-400 cursor-pointer"
+                            >
+                              {copiedId === msg.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span className="text-emerald-400">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void handleRegenerate(idx)}
+                              disabled={isGenerating}
+                              title="Regenerate response"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-cyan-400 disabled:opacity-40 cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Regenerate</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handlePlayMessage(msg)}
+                              title="Read response aloud"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-cyan-400 hover:bg-cyan-500/10 cursor-pointer"
+                            >
+                              {isThisSpeaking && speechState === 'playing' ? (
+                                <>
+                                  <Pause className="w-3.5 h-3.5" />
+                                  <span>Pause</span>
+                                </>
+                              ) : isThisSpeaking && speechState === 'paused' ? (
+                                <>
+                                  <Play className="w-3.5 h-3.5" />
+                                  <span>Resume</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="w-3.5 h-3.5" />
+                                  <span>Speak</span>
+                                </>
+                              )}
+                            </button>
+
+                            {isThisSpeaking && speechState !== 'idle' && (
+                              <button
+                                type="button"
+                                onClick={handleStopSpeech}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Square className="w-3 h-3 fill-current" />
+                                <span>Stop</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleFeedback(msg.id, 'up')}
+                              aria-label="Like response"
+                              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                msg.feedback === 'up'
+                                  ? 'bg-emerald-500/20 text-emerald-400'
+                                  : 'text-slate-400 hover:text-emerald-400'
+                              }`}
+                            >
+                              <ThumbsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleFeedback(msg.id, 'down')}
+                              aria-label="Dislike response"
+                              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                msg.feedback === 'down'
+                                  ? 'bg-rose-500/20 text-rose-400'
+                                  : 'text-slate-400 hover:text-rose-400'
+                              }`}
+                            >
+                              <ThumbsDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Smart Follow-Up Suggestions */}
+                      {isLastAssistant && !msg.isStreaming && msg.followUps && msg.followUps.length > 0 && (
+                        <div className="pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
+                          {msg.followUps.map((fup, fIdx) => (
+                            <button
+                              key={fIdx}
+                              type="button"
+                              onClick={() => void handleSend(fup)}
+                              className={`text-left inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                                isLightTheme
+                                  ? 'bg-slate-100 border-slate-200 text-slate-700 hover:border-blue-400'
+                                  : 'bg-cyan-500/10 border-cyan-400/25 text-cyan-200 hover:bg-cyan-500/20'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" />
+                              <span>{fup}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })}
-
-              {isLoading && (
-                <div className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/5 border border-cyan-400/25 text-xs text-cyan-200">
-                  <div className="w-4 h-4 border-2 border-cyan-300/30 border-t-cyan-300 rounded-full animate-spin" />
-                  <span>{retryNotice || 'Analyzing threat signals & formulating protection steps...'}</span>
-                </div>
-              )}
 
               {error && (
                 <div
@@ -1091,160 +1533,233 @@ export const CyberAssistantWidget: React.FC = () => {
                   className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200 flex items-center justify-between gap-2"
                 >
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                     <span>{error}</span>
                   </div>
-                  {lastFailedPayload && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleSend(
-                          lastFailedPayload.text,
-                          lastFailedPayload.image
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/30 hover:bg-rose-500/45 text-white font-semibold shrink-0 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Retry</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    className="p-1 text-rose-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Pending Image Upload OR Active Follow-Up Image Banner */}
-          {(pendingImage || (activeFollowUpImage && messages.length > 0)) && (
-            <div className="px-3.5 py-2 bg-[#091432] border-t border-cyan-400/20 flex items-center justify-between gap-2 shrink-0">
-              {pendingImage ? (
-                <>
-                  <div className="flex items-center gap-2 min-w-0">
+          {/* Pending Attachments Strip */}
+          {(pendingAttachments.length > 0 || isParsingFile) && (
+            <div
+              className={`px-3.5 py-2 border-t flex flex-wrap items-center gap-2 shrink-0 ${
+                isLightTheme ? 'bg-slate-50 border-slate-200' : 'bg-[#081333] border-cyan-400/20'
+              }`}
+            >
+              {isParsingFile && (
+                <span className="text-xs text-cyan-400 font-semibold">Reading uploaded file...</span>
+              )}
+              {pendingAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className={`flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs ${
+                    isLightTheme
+                      ? 'bg-white border-slate-300 text-slate-800'
+                      : 'bg-[#0D1A42] border-cyan-400/35 text-slate-100'
+                  }`}
+                >
+                  {att.previewUrl ? (
                     <img
-                      src={pendingImage.previewUrl}
-                      alt="Pending screenshot preview"
-                      className="w-9 h-9 rounded-lg object-cover border border-cyan-400/40 shrink-0"
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="w-7 h-7 rounded-md object-cover shrink-0"
                     />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-cyan-200 truncate">
-                        Ready to analyze: {pendingImage.fileName}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        Add an optional question or press Send to inspect
-                      </div>
-                    </div>
+                  ) : (
+                    <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate max-w-[140px]">{att.name}</div>
+                    <div className="text-[10px] text-slate-400">{att.summaryLabel}</div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPendingImage(null)}
-                    aria-label="Remove screenshot"
-                    className="p-1 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-white/10 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </>
-              ) : (
-                activeFollowUpImage && (
-                  <>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={activeFollowUpImage.previewUrl}
-                        alt="Active screenshot context"
-                        className="w-7 h-7 rounded-md object-cover border border-cyan-400/35 shrink-0"
-                      />
-                      <span className="text-[11px] text-cyan-200 truncate">
-                        Follow-up context active: {activeFollowUpImage.fileName}
-                      </span>
-                    </div>
+                  {att.category === 'image' && att.previewUrl && (
                     <button
                       type="button"
-                      onClick={() => setActiveFollowUpImage(null)}
-                      className="text-[11px] text-slate-400 hover:text-white cursor-pointer whitespace-nowrap"
+                      onClick={() => setEditingImageAttachment(att)}
+                      title="Edit / Mask Image"
+                      className="p-1 rounded-md text-cyan-400 hover:bg-cyan-500/15 cursor-pointer"
                     >
-                      Clear image context
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
                     </button>
-                  </>
-                )
-              )}
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                    }
+                    aria-label="Remove attachment"
+                    className="p-1 rounded-md text-slate-400 hover:text-rose-400 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
 
-          {/* Bottom Composer Bar (Image Upload + Voice Input + Text Input + Send Button) */}
+          {/* Bottom Composer (Modes + Attachments + Voice + Input + Send / Stop) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void handleSend();
             }}
-            className="p-3 border-t border-white/10 bg-[#050816]/95 flex items-center gap-2 shrink-0"
+            className={`p-3 border-t space-y-2 shrink-0 ${
+              isLightTheme ? 'bg-white border-slate-200' : 'bg-[#050816] border-white/10'
+            }`}
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              onChange={handleImageChange}
-              className="hidden"
-            />
+            {/* Mode Toggles Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setUseWebSearch((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${
+                    useWebSearch
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                      : isLightTheme
+                        ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                        : 'bg-[#0C173B] border-white/15 text-slate-300 hover:border-cyan-400/40'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Web Search</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isLoading}
-              title="Upload screenshot (SMS, QR, URL, UPI payment)"
-              aria-label="Upload screenshot"
-              className="p-2.5 rounded-xl bg-[#0D1636] hover:bg-cyan-500/20 border border-white/15 hover:border-cyan-400/40 text-cyan-300 transition-colors cursor-pointer shrink-0"
-            >
-              <ImagePlus className="w-4 h-4" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setVisualStudioMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${
+                    visualStudioMode
+                      ? 'bg-blue-500 text-white border-blue-400'
+                      : isLightTheme
+                        ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                        : 'bg-[#0C173B] border-white/15 text-slate-300 hover:border-blue-400/40'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Create Visual / Diagram</span>
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={handleToggleVoiceInput}
-              disabled={isLoading}
-              title={isRecording ? 'Stop voice capture' : 'Speak question in any language'}
-              aria-label={isRecording ? 'Stop voice capture' : 'Voice input'}
-              className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
-                isRecording
-                  ? 'bg-rose-600/90 border-rose-300 text-white shadow-[0_0_16px_rgba(244,63,94,0.6)]'
-                  : 'bg-[#0D1636] hover:bg-violet-500/20 border-white/15 hover:border-violet-400/40 text-violet-300'
-              }`}
-            >
-              {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
+              <span className="text-slate-400 hidden sm:inline">
+                PDF · DOCX · PPT · TXT · Images
+              </span>
+            </div>
 
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onPaste={handlePaste}
-              placeholder={
-                isRecording
-                  ? 'Listening... speak in any language'
-                  : pendingImage
-                    ? 'Ask about this screenshot or press Send...'
-                    : 'Ask or paste suspicious text/URL in any language...'
-              }
-              disabled={isLoading}
-              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0D1430] border border-white/15 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-400"
-            />
+            <div className="flex items-end gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.csv,.json,.js,.ts,.tsx,.py,.html,.css,image/*"
+                onChange={(e) => {
+                  if (e.target.files) void handleAttachFiles(e.target.files);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
 
-            <button
-              type="submit"
-              disabled={!canSend}
-              aria-label="Send message"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold disabled:opacity-45 transition-all cursor-pointer shrink-0 shadow-[0_0_18px_rgba(34,211,238,0.28)]"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">Send</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isGenerating}
+                title="Attach PDF, DOCX, PPT, TXT, or Images"
+                aria-label="Attach file or image"
+                className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 ${
+                  isLightTheme
+                    ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-blue-50 hover:border-blue-400'
+                    : 'bg-[#0D1636] border-white/15 text-cyan-300 hover:bg-cyan-500/20 hover:border-cyan-400/40'
+                }`}
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleVoiceInput}
+                disabled={isGenerating}
+                title={isRecording ? 'Stop microphone' : 'Speak in any language'}
+                aria-label={isRecording ? 'Stop microphone' : 'Voice input'}
+                className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
+                  isRecording
+                    ? 'bg-rose-600 border-rose-300 text-white shadow-[0_0_16px_rgba(244,63,94,0.6)]'
+                    : isLightTheme
+                      ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-indigo-50'
+                      : 'bg-[#0D1636] border-white/15 text-blue-300 hover:bg-blue-500/20 hover:border-blue-400/40'
+                }`}
+              >
+                {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={input}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  if (speechState === 'playing') handleStopSpeech();
+                }}
+                onPaste={handlePaste}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (canSend) void handleSend();
+                  }
+                }}
+                placeholder={
+                  isRecording
+                    ? 'Listening... speak in any language'
+                    : visualStudioMode
+                      ? 'Describe a diagram, chart, or visual to create or edit...'
+                      : 'Ask anything, paste code, attach files, or check scams...'
+                }
+                disabled={isGenerating}
+                className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border text-xs sm:text-[13px] resize-none max-h-28 focus:outline-none ${
+                  isLightTheme
+                    ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-blue-500'
+                    : 'bg-[#0D1430] border-white/15 text-white placeholder:text-slate-400 focus:border-cyan-400'
+                }`}
+              />
+
+              {isGenerating ? (
+                <button
+                  type="button"
+                  onClick={handleStopGenerating}
+                  aria-label="Stop generating"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+                >
+                  <Square className="w-4 h-4 fill-white" />
+                  <span className="hidden sm:inline">Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Send message"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold disabled:opacity-45 transition-all cursor-pointer shrink-0 shadow-[0_0_18px_rgba(34,211,238,0.28)]"
+                >
+                  <Send className="w-4 h-4" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              )}
+            </div>
           </form>
         </div>
       )}
 
-      {/* Floating 3D Launcher Toggle Button */}
+      {/* Floating 3D Launcher Button */}
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className="inline-flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-gradient-to-r from-[#171B4B] via-[#1C2864] to-[#0A3454] hover:brightness-115 text-white font-bold text-xs sm:text-sm shadow-[0_12px_36px_rgba(34,211,238,0.34)] border border-cyan-300/45 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer"
+        className="inline-flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-gradient-to-r from-[#101846] via-[#152866] to-[#0A3454] hover:brightness-115 text-white font-bold text-xs sm:text-sm shadow-[0_12px_36px_rgba(34,211,238,0.34)] border border-cyan-300/45 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer"
       >
         <CyberOrb3D size="sm" active={isOpen} />
         <span className="whitespace-nowrap">Cyber AI Assistant</span>

@@ -15,6 +15,7 @@ import {
 } from './languageUtils';
 import { getPaginatedAwarenessVideos } from './awarenessVideosCatalog';
 import { parseQrPayload } from '../src/utils/qrPayloadParser';
+import { createAssistantRouter } from './assistantRoutes';
 
 dotenv.config();
 
@@ -33,7 +34,7 @@ app.use((req: Request, res: Response, next) => {
 });
 
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '14mb' }));
 
 // API root descriptor
 app.get('/api', (_req: Request, res: Response) => {
@@ -46,6 +47,9 @@ app.get('/api', (_req: Request, res: Response) => {
       '/api/health',
       '/api/scan',
       '/api/cyber-assistant',
+      '/api/assistant/chat',
+      '/api/assistant/parse-file',
+      '/api/assistant/visual',
       '/api/analyze-qr',
       '/api/check-phone',
       '/api/check-upi',
@@ -95,6 +99,8 @@ app.get('/api/awareness-videos', (req: Request, res: Response) => {
 // Shared GoogleGenAI client singleton for connection reuse & low latency
 let cachedGenAiClient: GoogleGenAI | null = null;
 let cachedGenAiKey: string | undefined;
+let cachedTtsGenAiClient: GoogleGenAI | null = null;
+let cachedTtsGenAiKey: string | undefined;
 let hydrogenQuotaCooldownUntil = 0;
 
 const getGenAIClient = () => {
@@ -114,6 +120,29 @@ const getGenAIClient = () => {
     });
   }
   return cachedGenAiClient;
+};
+
+app.use('/api/assistant', createAssistantRouter(getGenAIClient));
+
+// Dedicated v1beta client for Gemini Speech Generation (speechMetadata/speechConfig require v1beta)
+const getTtsGenAIClient = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return null;
+  }
+  if (!cachedTtsGenAiClient || cachedTtsGenAiKey !== apiKey) {
+    cachedTtsGenAiKey = apiKey;
+    cachedTtsGenAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedTtsGenAiClient;
 };
 
 // Scam Analysis Endpoint (Auto-detects any language or uses requested language)
@@ -1205,6 +1234,26 @@ function splitTtsChunks(rawText: string, maxLen = 175): string[] {
   return chunks;
 }
 
+const ttsCache = new Map<
+  string,
+  { mimeType: string; audioChunks: string[]; engine: string; language: string }
+>();
+
+function getWarmNarratorStyle(langCode: string, bcp47: string): string {
+  if (langCode === 'kn') {
+    return 'Warm, friendly, calm, professional cybersecurity educator speaking smooth natural Kannada (kn-IN) at a comfortable conversational pace with clear native pronunciation.';
+  }
+  if (langCode === 'hi') {
+    return 'Warm, friendly, calm, professional cybersecurity educator speaking smooth natural Hindi (hi-IN) at a comfortable conversational pace with clear native pronunciation.';
+  }
+  if (langCode === 'en') {
+    return 'Warm, friendly, calm, professional cybersecurity educator speaking natural conversational English at an easy-to-follow pace with clear articulation.';
+  }
+  return `Warm, friendly, calm, professional narrator speaking naturally and clearly in language code "${bcp47}" at a comfortable pace.`;
+}
+
+let geminiTtsCooldownUntil = 0;
+
 // Multilingual Text-to-Speech Endpoint (Supports en, kn, hi and additional ISO language codes)
 app.post('/api/tts', async (req: Request, res: Response) => {
   try {
@@ -1230,19 +1279,27 @@ app.post('/api/tts', async (req: Request, res: Response) => {
       return;
     }
 
-    const chunks = splitTtsChunks(text, 175);
+    const normalizedText = text.replace(/\s+/g, ' ').trim();
+    const cacheKey = `${langInfo.code}::${normalizedText}`;
+    const cached = ttsCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const chunks = splitTtsChunks(normalizedText, 175);
     if (!chunks.length) {
       res.status(400).json({ error: 'Text is empty after normalization.' });
       return;
     }
 
-    // Optional Gemini TTS if configured
-    const ai = getGenAIClient();
-    if (ai && chunks.join(' ').length <= 1200) {
+    // Neural Gemini TTS (v1beta client for natural warm human voice via speechMetadata & speechConfig)
+    const ttsAi = getTtsGenAIClient();
+    if (ttsAi && chunks.join(' ').length <= 1200 && Date.now() >= geminiTtsCooldownUntil) {
       try {
-        const langInstruction = `Speak naturally and clearly in language code "${langInfo.bcp47}" with accurate native pronunciation.`;
+        const langInstruction = getWarmNarratorStyle(langInfo.code, langInfo.bcp47);
 
-        const response = await ai.models.generateContent({
+        const response = await ttsAi.models.generateContent({
           model: 'gemini-3.8-flash-lite-tts',
           contents: [
             {
@@ -1261,7 +1318,7 @@ app.post('/api/tts', async (req: Request, res: Response) => {
             responseModalities: ['AUDIO'],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: 'Kore' },
+                prebuiltVoiceConfig: { voiceName: 'Zephyr' },
               },
             },
           },
@@ -1270,16 +1327,28 @@ app.post('/api/tts', async (req: Request, res: Response) => {
         const inlinePart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
         const base64Audio = inlinePart?.data;
         if (base64Audio) {
-          res.json({
+          const payload = {
             mimeType: inlinePart?.mimeType || 'audio/wav',
             audioChunks: [base64Audio],
             engine: 'gemini-tts',
             language: langInfo.code,
-          });
+          };
+          if (ttsCache.size >= 80) {
+            const firstKey = ttsCache.keys().next().value;
+            if (firstKey) ttsCache.delete(firstKey);
+          }
+          ttsCache.set(cacheKey, payload);
+          res.json(payload);
           return;
         }
-      } catch (geminiErr) {
-        console.warn('Gemini TTS fallback to Google Translate TTS:', geminiErr);
+      } catch (geminiErr: any) {
+        const errStr = String(geminiErr?.message || geminiErr);
+        if (errStr.includes('429') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('Quota exceeded')) {
+          geminiTtsCooldownUntil = Date.now() + 3 * 3600 * 1000;
+          console.info('Gemini TTS quota exhausted (429). Entering 3h cooldown and using Google Translate TTS fallback.');
+        } else {
+          console.warn('Gemini TTS fallback to Google Translate TTS:', geminiErr?.message || geminiErr);
+        }
       }
     }
 

@@ -21,6 +21,7 @@ import {
   auth,
 } from '../services/firebase';
 import { loadQuizRotationState } from '../utils/quizEngine';
+import { syncGamesProgressFromCloud } from '../data/cyberGamesData';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 
 interface ActivityStoragePayload {
@@ -261,6 +262,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await syncSeenQuizIdsFromDb(user?.uid);
       } catch (err) {
         console.error('Failed to sync quiz history:', err);
+      }
+      try {
+        await syncGamesProgressFromCloud(user?.uid);
+      } catch (err) {
+        console.error('Failed to sync game level progress:', err);
       }
     };
     void loadHistory();

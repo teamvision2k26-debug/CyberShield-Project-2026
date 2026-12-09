@@ -1,505 +1,658 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  BellRing,
-  Coins,
-  Crosshair,
-  Eye,
+  Award,
+  CheckCircle2,
+  Crown,
+  Flame,
   Gamepad2,
+  Layers,
   Lock,
+  Medal,
   Play,
-  QrCode,
+  PlayCircle,
+  RefreshCw,
   Shield,
+  Star,
   Trophy,
-  Volume2,
-  VolumeX,
+  Unlock,
+  Zap,
 } from 'lucide-react';
-import { CyberGamesIcon } from '../components/FeatureIcons';
-import {
-  ARCADE_UI,
-  CYBER_GAMES_META,
-  GAME_ACHIEVEMENTS,
-  type CyberGameId,
-  type GameGenre,
-} from '../data/cyberGamesData';
-import { arcadeSfx } from '../components/games/arcadeAudio';
-import { MaskOffGame } from '../components/games/MaskOffGame';
-import { LinkPopGame } from '../components/games/LinkPopGame';
-import { MoneyShieldGame } from '../components/games/MoneyShieldGame';
-import { NotificationNinjaGame } from '../components/games/NotificationNinjaGame';
-import { QrGuardianGame } from '../components/games/QrGuardianGame';
-import { DIFFICULTY_LABELS, type DifficultyLevel } from '../components/games/threeShared';
 import { useApp } from '../context/AppContext';
+import { cyber3dAudio } from '../components/games3d/audio3d';
+import { useGamePreviews3D } from '../components/games3d/useGamePreviews3D';
+import { HowToPlayVideoModal } from '../components/games3d/HowToPlayVideoModal';
+import {
+  ACHIEVEMENT_BADGES,
+  CYBER_GAMES_CATALOG,
+  DIFFICULTY_CONFIGS,
+  GAMES_PROGRESS_EVENT,
+  loadGamesProgress,
+  setPendingGameLevel,
+  setSelectedDifficultyPref,
+  syncCurrentPlayerToLeaderboard,
+  syncGamesProgressFromCloud,
+  type AchievementBadgeDef,
+  type CyberGamePageId,
+  type CyberGamesSaveState,
+  type CyberLevelNumber,
+  type GameDifficulty,
+} from '../data/cyberGamesData';
+import {
+  loadGameLeaderboardFromDb,
+  type CloudLeaderboardEntry,
+} from '../services/firebase';
+import type { SupportedLanguage } from '../types';
 
-const STORAGE_KEY = 'cybershield_arcade_profile';
+type HubTab = 'games' | 'leaderboard' | 'achievements';
 
-interface GameProgressEntry {
-  bestScore: number;
-  clearedDifficulties: DifficultyLevel[];
-}
-
-interface ArcadeProfile {
-  coins: number;
-  unlockedAchievements: string[];
-  muted: boolean;
-  progress: Partial<Record<CyberGameId, GameProgressEntry>>;
-}
-
-const DEFAULT_PROFILE: ArcadeProfile = {
-  coins: 0,
-  unlockedAchievements: [],
-  muted: false,
-  progress: {},
+const PLAY_LABEL: Record<SupportedLanguage, string> = {
+  en: 'Play',
+  kn: 'ಆಡಿ',
+  hi: 'खेलें',
 };
 
-function loadProfile(): ArcadeProfile {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PROFILE;
-    const parsed = JSON.parse(raw) as Partial<ArcadeProfile>;
-    return {
-      coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? parsed.coins : 0,
-      unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
-        ? parsed.unlockedAchievements.filter((id): id is string => typeof id === 'string')
-        : [],
-      muted: Boolean(parsed.muted),
-      progress: parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {},
-    };
-  } catch {
-    return DEFAULT_PROFILE;
-  }
-}
-
-const GENRE_OPTIONS: Array<'ALL' | GameGenre> = [
-  'ALL',
-  'Identity Lab',
-  'Link Blaster',
-  'Vault Runner',
-  'Dojo Slicer',
-  'QR Plaza',
-];
-
-const CARD_ACCENTS: Record<
-  CyberGameId,
-  { border: string; glow: string; badgeText: string; iconBg: string }
-> = {
-  'mask-off': {
-    border: 'border-cyan-400/35 hover:border-cyan-300/75',
-    glow: 'hover:shadow-[0_18px_45px_rgba(34,211,238,0.22)]',
-    badgeText: 'text-cyan-300',
-    iconBg: 'bg-cyan-500/15 border-cyan-400/35 text-cyan-300',
-  },
-  'link-pop': {
-    border: 'border-violet-400/35 hover:border-violet-300/75',
-    glow: 'hover:shadow-[0_18px_45px_rgba(139,92,246,0.24)]',
-    badgeText: 'text-violet-300',
-    iconBg: 'bg-violet-500/15 border-violet-400/35 text-violet-300',
-  },
-  'money-shield': {
-    border: 'border-amber-400/35 hover:border-amber-300/75',
-    glow: 'hover:shadow-[0_18px_45px_rgba(251,191,36,0.20)]',
-    badgeText: 'text-amber-300',
-    iconBg: 'bg-amber-500/15 border-amber-400/35 text-amber-300',
-  },
-  'notification-ninja': {
-    border: 'border-fuchsia-400/35 hover:border-fuchsia-300/75',
-    glow: 'hover:shadow-[0_18px_45px_rgba(217,70,239,0.22)]',
-    badgeText: 'text-fuchsia-300',
-    iconBg: 'bg-fuchsia-500/15 border-fuchsia-400/35 text-fuchsia-300',
-  },
-  'qr-guardian': {
-    border: 'border-teal-400/35 hover:border-teal-300/75',
-    glow: 'hover:shadow-[0_18px_45px_rgba(45,212,191,0.22)]',
-    badgeText: 'text-teal-300',
-    iconBg: 'bg-teal-500/15 border-teal-400/35 text-teal-300',
-  },
+const LEVEL_WORD: Record<SupportedLanguage, string> = {
+  en: 'Level',
+  kn: 'ಹಂತ',
+  hi: 'लेवल',
 };
 
-function renderGameIcon(gameId: CyberGameId) {
-  switch (gameId) {
-    case 'mask-off':
-      return <Eye className="w-6 h-6" />;
-    case 'link-pop':
-      return <Crosshair className="w-6 h-6" />;
-    case 'money-shield':
-      return <Shield className="w-6 h-6" />;
-    case 'notification-ninja':
-      return <BellRing className="w-6 h-6" />;
-    case 'qr-guardian':
-      return <QrCode className="w-6 h-6" />;
+const TAB_LABELS: Record<HubTab, Record<SupportedLanguage, string>> = {
+  games: { en: '3D Games', kn: '3D ಗೇಮ್‌ಗಳು', hi: '3D गेम्स' },
+  leaderboard: { en: 'Leaderboard', kn: 'ಲೀಡರ್‌ಬೋರ್ಡ್', hi: 'लीडरबोर्ड' },
+  achievements: { en: 'Achievements', kn: 'ಸಾಧನೆಗಳು', hi: 'उपलब्धियां' },
+};
+
+const TIER_STYLES: Record<AchievementBadgeDef['tier'], string> = {
+  bronze: 'text-amber-300 border-amber-500/35 bg-amber-950/35',
+  silver: 'text-slate-200 border-slate-400/40 bg-slate-800/50',
+  gold: 'text-yellow-300 border-yellow-400/45 bg-yellow-950/35',
+  platinum: 'text-cyan-200 border-cyan-400/50 bg-cyan-950/40',
+};
+
+function renderBadgeIcon(iconKey: AchievementBadgeDef['iconKey'], earned: boolean) {
+  const cls = `w-5 h-5 ${earned ? 'text-amber-300' : 'text-slate-500'}`;
+  switch (iconKey) {
+    case 'trophy':
+      return <Trophy className={cls} />;
+    case 'flame':
+      return <Flame className={cls} />;
+    case 'shield':
+      return <Shield className={cls} />;
+    case 'zap':
+      return <Zap className={cls} />;
+    case 'star':
+      return <Star className={cls} />;
+    case 'crown':
+      return <Crown className={cls} />;
+    case 'layers':
+      return <Layers className={cls} />;
+    default:
+      return <Award className={cls} />;
   }
 }
 
 export const GamesPage: React.FC = () => {
-  const { language } = useApp();
+  const { language, setCurrentPage, user } = useApp();
 
-  const [profile, setProfile] = useState<ArcadeProfile>(loadProfile);
-  const [activeGameId, setActiveGameId] = useState<CyberGameId | null>(null);
-  const [selectedGenre, setSelectedGenre] = useState<'ALL' | GameGenre>('ALL');
-  const [showTrophies, setShowTrophies] = useState(false);
-  const [unlockedToast, setUnlockedToast] = useState<string | null>(null);
-
-  useEffect(() => {
-    arcadeSfx.muted = profile.muted;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [profile]);
-
-  useEffect(() => {
-    if (!unlockedToast) return;
-    const timer = window.setTimeout(() => setUnlockedToast(null), 3500);
-    return () => window.clearTimeout(timer);
-  }, [unlockedToast]);
-
-  const handleToggleMute = () => {
-    setProfile((prev) => {
-      const nextMuted = !prev.muted;
-      arcadeSfx.muted = nextMuted;
-      if (!nextMuted) arcadeSfx.click();
-      return { ...prev, muted: nextMuted };
-    });
-  };
-
-  const handleAwardCoins = useCallback((coins: number, achievementId?: string) => {
-    setProfile((prev) => {
-      const nextCoins = Math.max(0, prev.coins + coins);
-      const alreadyHas =
-        !achievementId || prev.unlockedAchievements.includes(achievementId);
-      const nextAchievements = alreadyHas
-        ? prev.unlockedAchievements
-        : [...prev.unlockedAchievements, achievementId!];
-
-      if (achievementId && !alreadyHas) {
-        setUnlockedToast(achievementId);
-      }
-
-      return {
-        ...prev,
-        coins: nextCoins,
-        unlockedAchievements: nextAchievements,
-      };
-    });
-  }, []);
-
-  const handleStageProgress = useCallback(
-    (gameId: CyberGameId, difficulty: DifficultyLevel, scoreNum: number) => {
-      setProfile((prev) => {
-        const cur = prev.progress[gameId] ?? { bestScore: 0, clearedDifficulties: [] };
-        const existing = Array.isArray(cur.clearedDifficulties) ? cur.clearedDifficulties : [];
-        const updated = existing.includes(difficulty) ? existing : [...existing, difficulty];
-        return {
-          ...prev,
-          progress: {
-            ...prev.progress,
-            [gameId]: {
-              bestScore: Math.max(cur.bestScore ?? 0, scoreNum),
-              clearedDifficulties: updated,
-            },
-          },
-        };
-      });
-    },
-    []
+  const [saveState, setSaveState] = useState<CyberGamesSaveState>(() =>
+    loadGamesProgress(user?.uid)
   );
+  const [activeTab, setActiveTab] = useState<HubTab>('games');
+  const [selectedLevels, setSelectedLevels] = useState<
+    Partial<Record<CyberGamePageId, CyberLevelNumber>>
+  >({});
+  const [videoGameId, setVideoGameId] = useState<CyberGamePageId | null>(null);
 
-  const handleOpenGame = (gameId: CyberGameId) => {
-    arcadeSfx.click();
-    setActiveGameId(gameId);
+  const [leaderboard, setLeaderboard] = useState<CloudLeaderboardEntry[]>([]);
+  const [lbLoading, setLbLoading] = useState(false);
+  const [lbError, setLbError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const syncLocal = () => {
+      setSaveState(loadGamesProgress(user?.uid));
+    };
+    syncLocal();
+
+    if (user?.uid && !user.uid.startsWith('local-')) {
+      void syncGamesProgressFromCloud(user.uid).then((merged) => {
+        setSaveState(merged);
+        syncCurrentPlayerToLeaderboard(user.uid, user.displayName);
+      });
+    }
+
+    window.addEventListener(GAMES_PROGRESS_EVENT, syncLocal);
+    return () => window.removeEventListener(GAMES_PROGRESS_EVENT, syncLocal);
+  }, [user?.uid, user?.displayName]);
+
+  const fetchLeaderboard = useCallback(async () => {
+    setLbLoading(true);
+    setLbError(null);
+    try {
+      if (user?.uid && !user.uid.startsWith('local-')) {
+        syncCurrentPlayerToLeaderboard(user.uid, user.displayName);
+      }
+      const rows = await loadGameLeaderboardFromDb();
+      setLeaderboard(rows);
+    } catch {
+      setLbError('Unable to reach cloud rankings right now. Showing local score.');
+    } finally {
+      setLbLoading(false);
+    }
+  }, [user?.uid, user?.displayName]);
+
+  useEffect(() => {
+    if (activeTab === 'leaderboard') {
+      void fetchLeaderboard();
+    }
+  }, [activeTab, fetchLeaderboard]);
+
+  const canvasRefs = useRef<Partial<Record<CyberGamePageId, HTMLCanvasElement | null>>>({});
+  const hoveredIdRef = useRef<CyberGamePageId | null>(null);
+  useGamePreviews3D(canvasRefs, hoveredIdRef);
+
+  const summaryStats = useMemo(() => {
+    const gamesList = Object.values(saveState.games);
+    const highestLevel = Math.max(1, ...gamesList.map((g) => g.highestUnlockedLevel || 1));
+    const totalCompleted = gamesList.reduce((acc, g) => acc + g.completedLevels.length, 0);
+    return { highestLevel, totalCompleted };
+  }, [saveState]);
+
+  const mergedLeaderboard = useMemo(() => {
+    const selfUid = user?.uid || 'guest';
+    const selfRow: CloudLeaderboardEntry = {
+      uid: selfUid,
+      displayName: user?.displayName?.trim() || 'You (Guest)',
+      totalScore: saveState.totalPoints,
+      levelsCompleted: summaryStats.totalCompleted,
+      highestLevel: summaryStats.highestLevel,
+      bestStreak: saveState.bestStreak,
+      hardWins: Object.values(saveState.games).reduce((a, g) => a + (g.hardWins || 0), 0),
+      badges: saveState.badges,
+      updatedAt: Date.now(),
+    };
+
+    const map = new Map<string, CloudLeaderboardEntry>();
+    for (const row of leaderboard) {
+      map.set(row.uid, row);
+    }
+    const existingSelf = map.get(selfUid);
+    if (!existingSelf || selfRow.totalScore > existingSelf.totalScore || selfRow.levelsCompleted > existingSelf.levelsCompleted) {
+      if (selfRow.totalScore > 0 || selfRow.levelsCompleted > 0 || existingSelf) {
+        map.set(selfUid, {
+          ...existingSelf,
+          ...selfRow,
+          totalScore: Math.max(existingSelf?.totalScore ?? 0, selfRow.totalScore),
+          levelsCompleted: Math.max(existingSelf?.levelsCompleted ?? 0, selfRow.levelsCompleted),
+          highestLevel: Math.max(existingSelf?.highestLevel ?? 1, selfRow.highestLevel),
+          bestStreak: Math.max(existingSelf?.bestStreak ?? 0, selfRow.bestStreak),
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.highestLevel !== a.highestLevel) return b.highestLevel - a.highestLevel;
+      return b.levelsCompleted - a.levelsCompleted;
+    });
+  }, [leaderboard, user?.uid, user?.displayName, saveState, summaryStats]);
+
+  const handleSelectDifficulty = (diff: GameDifficulty) => {
+    cyber3dAudio.click();
+    setSaveState(setSelectedDifficultyPref(diff, user?.uid));
+  };
+
+  const handleLaunchGame = (gameId: CyberGamePageId, level: CyberLevelNumber) => {
+    const highestUnlocked = saveState.games[gameId]?.highestUnlockedLevel ?? 1;
+    if (level > highestUnlocked) return;
+    cyber3dAudio.click();
+    setPendingGameLevel(gameId, level, saveState.selectedDifficulty);
+    setCurrentPage(gameId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleBackToGames = () => {
-    arcadeSfx.click();
-    setActiveGameId(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const activeMeta = CYBER_GAMES_META.find((g) => g.id === activeGameId) ?? null;
-
-  const visibleGames =
-    selectedGenre === 'ALL'
-      ? CYBER_GAMES_META
-      : CYBER_GAMES_META.filter((g) => g.genre === selectedGenre);
-
-  const unlockedDef = unlockedToast
-    ? GAME_ACHIEVEMENTS.find((a) => a.id === unlockedToast)
-    : null;
+  const activeDiffCfg = DIFFICULTY_CONFIGS[saveState.selectedDifficulty];
 
   return (
-    <div className="cyber-dark relative min-h-screen overflow-hidden bg-[#040919] text-slate-100 py-7 sm:py-9 px-4 sm:px-6 lg:px-8 animate-fadeIn">
-      {/* Subtle Cyber Grid Backdrop */}
-      <div className="pointer-events-none absolute inset-0 arcade-neon-grid opacity-55" />
-
-      {/* Achievement Unlock Notification Banner */}
-      {unlockedDef && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 text-white shadow-2xl border border-white/25">
-          <span className="text-2xl">{unlockedDef.icon}</span>
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider opacity-90">
-              {ARCADE_UI.achievements[language]} Unlocked
-            </div>
-            <div className="text-sm font-extrabold">{unlockedDef.title[language]}</div>
-          </div>
-        </div>
-      )}
+    <div className="cyber-dark relative min-h-screen overflow-hidden bg-[#050816] text-slate-100 py-8 sm:py-12 px-4 sm:px-6 lg:px-8 animate-fadeIn">
+      <div className="pointer-events-none absolute inset-0 cyber-grid-backdrop opacity-45" />
+      <div className="pointer-events-none absolute -top-28 -left-24 w-96 h-96 rounded-full bg-cyan-500/10 blur-3xl" />
+      <div className="pointer-events-none absolute top-1/3 -right-28 w-[26rem] h-[26rem] rounded-full bg-purple-600/12 blur-3xl" />
 
       <div className="relative z-10 max-w-7xl mx-auto space-y-6">
-        {/* Streamlined 3D Game Zone Header & Player Profile */}
-        <section className="rounded-2xl bg-[#081229] border border-cyan-400/25 p-5 sm:p-6 shadow-2xl">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
-            <div className="flex items-start sm:items-center gap-4">
-              <div className="p-2.5 rounded-2xl bg-violet-500/15 border border-violet-400/35 shrink-0">
-                <CyberGamesIcon className="w-10 h-10" />
-              </div>
-              <div className="space-y-1">
-                <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
-                  {activeMeta ? activeMeta.genreLabel[language] : ARCADE_UI.allGenres[language]}
-                </div>
-                <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                  {activeMeta ? activeMeta.title[language] : ARCADE_UI.arcadeTitle[language]}
-                </h1>
-                {!activeMeta && (
-                  <p className="text-xs text-slate-300 max-w-2xl">
-                    {ARCADE_UI.arcadeSubtitle[language]}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400/15 border border-amber-300/40 text-xs font-extrabold text-amber-200">
-                <Coins className="w-4 h-4 text-amber-300" />
-                <span>
-                  {ARCADE_UI.coins[language]}: {profile.coins}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  arcadeSfx.click();
-                  setShowTrophies((prev) => !prev);
-                }}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-xs font-extrabold text-white transition-all cursor-pointer"
-              >
-                <Trophy className="w-4 h-4 text-yellow-300" />
-                <span>
-                  {ARCADE_UI.achievements[language]}: {profile.unlockedAchievements.length}/
-                  {GAME_ACHIEVEMENTS.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-xs font-bold text-white transition-all cursor-pointer"
-              >
-                {profile.muted ? (
-                  <VolumeX className="w-4 h-4 text-rose-300" />
-                ) : (
-                  <Volume2 className="w-4 h-4 text-emerald-300" />
-                )}
-                <span>
-                  {profile.muted ? ARCADE_UI.soundOff[language] : ARCADE_UI.soundOn[language]}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {showTrophies && (
-            <div className="mt-5 pt-4 border-t border-white/10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-              {GAME_ACHIEVEMENTS.map((ach) => {
-                const unlocked = profile.unlockedAchievements.includes(ach.id);
-                return (
-                  <div
-                    key={ach.id}
-                    className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold ${
-                      unlocked
-                        ? 'bg-amber-400/15 border-amber-300/50 text-white'
-                        : 'bg-white/5 border-white/10 text-slate-400'
-                    }`}
-                  >
-                    <span className={`text-base ${unlocked ? '' : 'grayscale opacity-50'}`}>
-                      {ach.icon}
-                    </span>
-                    <span className="truncate flex-1">{ach.title[language]}</span>
-                    {!unlocked && <Lock className="w-3 h-3 shrink-0 opacity-60" />}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Lobby Grid OR Active 3D Game Stage */}
-        {activeGameId === null ? (
-          <div className="space-y-5">
-            {/* Genre Filter Bar */}
-            <div className="flex flex-wrap items-center gap-2 p-2 rounded-2xl bg-[#081229] border border-cyan-400/20">
-              {GENRE_OPTIONS.map((genre) => {
-                const isSelected = selectedGenre === genre;
+        {/* Compact Command Strip: Tabs + Stats + Difficulty */}
+        <section className="rounded-2xl bg-[#09122d]/95 border border-cyan-400/25 p-4 sm:p-5 shadow-[0_18px_50px_rgba(2,6,23,0.65)] space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            {/* Navigation Tabs */}
+            <div className="inline-flex flex-wrap items-center gap-1.5 bg-[#05091a] border border-white/10 rounded-xl p-1">
+              {(['games', 'leaderboard', 'achievements'] as HubTab[]).map((tab) => {
+                const isActive = activeTab === tab;
                 return (
                   <button
-                    key={genre}
+                    key={tab}
                     type="button"
                     onClick={() => {
-                      arcadeSfx.click();
-                      setSelectedGenre(genre);
+                      cyber3dAudio.click();
+                      setActiveTab(tab);
                     }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-violet-600 text-white shadow-md'
-                        : 'text-slate-300 hover:bg-white/10 hover:text-cyan-200'
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md'
+                        : 'text-slate-300 hover:text-white hover:bg-white/5'
                     }`}
                   >
-                    {genre === 'ALL' ? ARCADE_UI.allGenres[language] : genre}
+                    {tab === 'games' && <Gamepad2 className="w-4 h-4" />}
+                    {tab === 'leaderboard' && <Trophy className="w-4 h-4" />}
+                    {tab === 'achievements' && <Award className="w-4 h-4" />}
+                    <span>{TAB_LABELS[tab][language]}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* 5 Interactive 3D Anti-Scam Game Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {visibleGames.map((game) => {
-                const accent = CARD_ACCENTS[game.id];
-                const prog = profile.progress[game.id];
-                const cleared = Array.isArray(prog?.clearedDifficulties)
-                  ? prog.clearedDifficulties
-                  : [];
-                return (
-                  <div
-                    key={game.id}
-                    className={`group rounded-2xl bg-[#081229] border ${accent.border} ${accent.glow} p-5 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-1`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className={`p-3 rounded-xl border ${accent.iconBg}`}>
-                          {renderGameIcon(game.id)}
-                        </div>
-                        <span
-                          className={`text-[11px] font-extrabold uppercase tracking-wider text-right ${accent.badgeText}`}
-                        >
-                          {game.genreLabel[language]}
-                        </span>
-                      </div>
+            {/* Compact Player Progress Metrics */}
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm font-mono tabular-nums">
+              <div className="flex items-center gap-1.5">
+                <Trophy className="w-4 h-4 text-cyan-300" />
+                <span className="text-slate-400">XP</span>
+                <span className="font-extrabold text-white">{saveState.totalPoints}</span>
+              </div>
+              <span className="text-slate-700 hidden sm:inline">·</span>
+              <div className="flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-emerald-400" />
+                <span className="text-slate-400">Max Lv</span>
+                <span className="font-extrabold text-white">{summaryStats.highestLevel}</span>
+              </div>
+              <span className="text-slate-700 hidden sm:inline">·</span>
+              <div className="flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-orange-400" />
+                <span className="text-slate-400">Streak</span>
+                <span className="font-extrabold text-white">
+                  {saveState.currentStreak} / {saveState.bestStreak}
+                </span>
+              </div>
+              <span className="text-slate-700 hidden sm:inline">·</span>
+              <div className="flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-amber-300" />
+                <span className="text-slate-400">Badges</span>
+                <span className="font-extrabold text-white">
+                  {saveState.badges.length}/{ACHIEVEMENT_BADGES.length}
+                </span>
+              </div>
+            </div>
+          </div>
 
-                      <div className="space-y-1.5">
-                        <h2 className="text-lg font-black text-white leading-snug">
-                          {game.title[language]}
-                        </h2>
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          {game.tagline[language]}
-                        </p>
-                      </div>
+          {/* Difficulty Mode Bar (Easy / Medium / Hard) */}
+          {activeTab === 'games' && (
+            <div className="pt-3 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300 mr-1">
+                  Difficulty:
+                </span>
+                {(['easy', 'medium', 'hard'] as GameDifficulty[]).map((mode) => {
+                  const cfg = DIFFICULTY_CONFIGS[mode];
+                  const selected = saveState.selectedDifficulty === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => handleSelectDifficulty(mode)}
+                      className={`px-3.5 py-1.5 rounded-lg border text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+                        selected
+                          ? 'bg-[#122456] border-cyan-400 text-white shadow-[0_0_14px_rgba(34,211,238,0.25)]'
+                          : 'bg-[#05091a] border-white/10 text-slate-300 hover:border-cyan-400/40'
+                      }`}
+                    >
+                      {cfg.label[language]} · {cfg.scoreMultiplier}×
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs font-mono tabular-nums text-slate-400">
+                {activeDiffCfg.shortDesc}
+              </p>
+            </div>
+          )}
+        </section>
 
-                      <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-1">
-                          {(['low', 'medium', 'high'] as DifficultyLevel[]).map((lvl) => {
-                            const done = cleared.includes(lvl);
-                            return (
-                              <span
-                                key={lvl}
-                                className={`px-2 py-0.5 rounded-md border font-bold ${
-                                  done
-                                    ? DIFFICULTY_LABELS[lvl].badge
-                                    : 'bg-white/5 border-white/10 text-slate-400'
-                                }`}
-                              >
-                                {DIFFICULTY_LABELS[lvl].en}
-                              </span>
-                            );
-                          })}
-                        </div>
-                        <span className="font-mono font-bold text-amber-300">
-                          Best: {prog?.bestScore ?? 0} pts
-                        </span>
-                      </div>
+        {/* GAMES TAB */}
+        {activeTab === 'games' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            {CYBER_GAMES_CATALOG.map((game) => {
+              const prog = saveState.games[game.id];
+              const highestUnlocked = Math.max(1, prog?.highestUnlockedLevel ?? 1);
+              const completedLevels = prog?.completedLevels ?? [];
+              const visibleCount = Math.max(4, highestUnlocked + 1);
+
+              const chosenLevel = (
+                selectedLevels[game.id] &&
+                (selectedLevels[game.id] as number) <= highestUnlocked
+                  ? selectedLevels[game.id]
+                  : highestUnlocked
+              ) as CyberLevelNumber;
+
+              const levelsToRender = Array.from({ length: visibleCount }, (_, idx) => idx + 1);
+
+              return (
+                <article
+                  key={game.id}
+                  onMouseEnter={() => {
+                    hoveredIdRef.current = game.id;
+                  }}
+                  onMouseLeave={() => {
+                    if (hoveredIdRef.current === game.id) {
+                      hoveredIdRef.current = null;
+                    }
+                  }}
+                  className={`group rounded-2xl bg-[#0A132F]/95 border ${game.borderClass} overflow-hidden flex flex-col justify-between shadow-[0_20px_55px_rgba(2,6,23,0.7)] transition-all duration-200 hover:-translate-y-1`}
+                >
+                  <div>
+                    {/* Interactive 3D Preview Viewport */}
+                    <div
+                      onClick={() => handleLaunchGame(game.id, chosenLevel)}
+                      className="relative aspect-[16/9] w-full overflow-hidden bg-[#04091a] border-b border-cyan-400/20 cursor-pointer"
+                    >
+                      <canvas
+                        ref={(el) => {
+                          canvasRefs.current[game.id] = el;
+                        }}
+                        width={400}
+                        height={225}
+                        className="w-full h-full object-cover block"
+                      />
+                      <div
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#0A132F] to-transparent"
+                        aria-hidden="true"
+                      />
                     </div>
 
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
-                        <Gamepad2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <span className="truncate">{game.controlsHint[language]}</span>
+                    <div className="p-5 space-y-3.5">
+                      <div>
+                        <h2 className="text-lg font-extrabold text-white tracking-tight leading-snug">
+                          {game.title[language]}
+                        </h2>
+                        <div className="mt-1 flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
+                          <span>Best {prog?.bestScore ?? 0} XP</span>
+                          <span>·</span>
+                          <span className="text-cyan-300 font-bold">
+                            {completedLevels.length} Cleared · Endless
+                          </span>
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleOpenGame(game.id)}
-                        className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r ${game.btnGradient} text-white text-sm font-extrabold shadow-lg hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer`}
-                      >
-                        <Play className="w-4 h-4 fill-white" />
-                        <span>{ARCADE_UI.playNow[language]}</span>
-                      </button>
+                      {/* Unlimited Scrollable Level Grid (Locked past highestUnlocked) */}
+                      <div className="max-h-40 overflow-y-auto pr-1 grid grid-cols-2 gap-2">
+                        {levelsToRender.map((lvl) => {
+                          const isUnlocked = lvl <= highestUnlocked;
+                          const isCompleted = completedLevels.includes(lvl);
+                          const isSelected = chosenLevel === lvl;
+                          const stars = prog?.levelStars?.[lvl] ?? 0;
+
+                          return (
+                            <button
+                              key={lvl}
+                              type="button"
+                              disabled={!isUnlocked}
+                              aria-disabled={!isUnlocked}
+                              onClick={() => {
+                                if (!isUnlocked) return;
+                                cyber3dAudio.click();
+                                setSelectedLevels((prev) => ({
+                                  ...prev,
+                                  [game.id]: lvl,
+                                }));
+                              }}
+                              className={`min-h-[40px] rounded-xl px-2.5 py-2 border text-xs font-bold flex items-center justify-between gap-1 transition-all ${
+                                !isUnlocked
+                                  ? 'bg-[#05091a] border-white/10 text-slate-500 opacity-55 cursor-not-allowed'
+                                  : isSelected
+                                  ? 'bg-[#122456] border-cyan-400 text-white shadow-[0_0_14px_rgba(34,211,238,0.22)] cursor-pointer'
+                                  : isCompleted
+                                  ? 'bg-emerald-950/40 border-emerald-400/45 text-emerald-200 hover:border-emerald-300 cursor-pointer'
+                                  : 'bg-[#081230] border-cyan-400/30 text-cyan-200 hover:border-cyan-300 cursor-pointer'
+                              }`}
+                            >
+                              <span className="truncate font-mono tabular-nums">
+                                {LEVEL_WORD[language]} {lvl}
+                              </span>
+                              <span className="flex items-center gap-1 shrink-0">
+                                {isCompleted && stars > 0 && (
+                                  <span className="text-[10px] font-mono text-amber-300">
+                                    {stars}★
+                                  </span>
+                                )}
+                                {!isUnlocked ? (
+                                  <Lock className="w-3.5 h-3.5 text-slate-500" />
+                                ) : isCompleted ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Unlock className="w-3.5 h-3.5 text-cyan-300" />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card Actions: How to Play Video + Play Selected Level */}
+                  <div className="px-5 pb-5 pt-1 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyber3dAudio.click();
+                        setVideoGameId(game.id);
+                      }}
+                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#07102a] hover:bg-[#0e1b44] border border-cyan-400/30 text-cyan-200 text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <PlayCircle className="w-4 h-4 text-cyan-300 shrink-0" />
+                      <span>How to Play Video</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleLaunchGame(game.id, chosenLevel)}
+                      className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r ${game.ctaGradient} text-white text-sm font-extrabold shadow-lg hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap`}
+                    >
+                      <Play className="w-4 h-4 fill-white shrink-0" />
+                      <span>
+                        {PLAY_LABEL[language]} · {LEVEL_WORD[language]} {chosenLevel}
+                      </span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {/* LEADERBOARD TAB */}
+        {activeTab === 'leaderboard' && (
+          <section className="rounded-2xl bg-[#0A132F]/95 border border-cyan-400/30 p-5 sm:p-6 shadow-[0_20px_55px_rgba(2,6,23,0.7)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+              <div>
+                <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
+                  <Trophy className="w-5 h-5 text-amber-300" />
+                  <span>Global CyberShield Arcade Rankings</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {user?.uid && !user.uid.startsWith('local-')
+                    ? 'Synced automatically whenever you complete a level.'
+                    : 'Sign in with Google or email to publish your score to the global cloud leaderboard.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  cyber3dAudio.click();
+                  void fetchLeaderboard();
+                }}
+                disabled={lbLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0d193d] hover:bg-[#162759] border border-cyan-400/30 text-xs font-bold text-cyan-200 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${lbLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {lbError && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 px-4 py-2.5 text-xs text-amber-200">
+                {lbError}
+              </div>
+            )}
+
+            {mergedLeaderboard.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <Trophy className="w-10 h-10 text-slate-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-300">
+                  No completed missions recorded yet.
+                </p>
+                <p className="text-xs text-slate-500">
+                  Clear any 3D game level to claim your spot on the CyberShield leaderboard.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
+                      <th className="py-3 px-3">Rank</th>
+                      <th className="py-3 px-3">Player</th>
+                      <th className="py-3 px-3 text-right">Total XP</th>
+                      <th className="py-3 px-3 text-right">Cleared</th>
+                      <th className="py-3 px-3 text-right">Max Lv</th>
+                      <th className="py-3 px-3 text-right">Best Streak</th>
+                      <th className="py-3 px-3 text-right">Badges</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-sm font-mono tabular-nums">
+                    {mergedLeaderboard.map((entry, idx) => {
+                      const rank = idx + 1;
+                      const isSelf = entry.uid === (user?.uid || 'guest');
+                      return (
+                        <tr
+                          key={entry.uid}
+                          className={
+                            isSelf
+                              ? 'bg-cyan-500/12 text-white'
+                              : 'hover:bg-white/[0.03] text-slate-200'
+                          }
+                        >
+                          <td className="py-3 px-3 font-extrabold">
+                            <span className="inline-flex items-center gap-1.5">
+                              {rank <= 3 ? (
+                                <Medal
+                                  className={`w-4 h-4 ${
+                                    rank === 1
+                                      ? 'text-yellow-300'
+                                      : rank === 2
+                                      ? 'text-slate-300'
+                                      : 'text-amber-500'
+                                  }`}
+                                />
+                              ) : (
+                                <span className="w-4 text-center text-slate-500">#{rank}</span>
+                              )}
+                              {rank <= 3 && <span>#{rank}</span>}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 font-sans font-bold">
+                            <span>{entry.displayName}</span>
+                            {isSelf && (
+                              <span className="ml-2 text-[11px] font-mono text-cyan-300">
+                                (You)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-right font-extrabold text-cyan-300">
+                            {entry.totalScore.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-3 text-right">{entry.levelsCompleted}</td>
+                          <td className="py-3 px-3 text-right">Lv {entry.highestLevel}</td>
+                          <td className="py-3 px-3 text-right text-orange-300">
+                            {entry.bestStreak}
+                          </td>
+                          <td className="py-3 px-3 text-right text-amber-300">
+                            {entry.badges.length}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ACHIEVEMENTS TAB */}
+        {activeTab === 'achievements' && (
+          <section className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {ACHIEVEMENT_BADGES.map((badge) => {
+                const earned = saveState.badges.includes(badge.id);
+                return (
+                  <div
+                    key={badge.id}
+                    className={`rounded-2xl p-4 border flex items-start gap-3.5 transition-all ${
+                      earned
+                        ? 'bg-[#0b183d]/95 border-amber-400/45 shadow-[0_12px_35px_rgba(251,191,36,0.08)]'
+                        : 'bg-[#070d23]/80 border-white/10 opacity-65'
+                    }`}
+                  >
+                    <div
+                      className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
+                        earned
+                          ? TIER_STYLES[badge.tier]
+                          : 'bg-[#050919] border-white/10 text-slate-600'
+                      }`}
+                    >
+                      {renderBadgeIcon(badge.iconKey, earned)}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-extrabold text-white truncate">
+                          {badge.title[language]}
+                        </h3>
+                        <span
+                          className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded border shrink-0 ${
+                            earned
+                              ? TIER_STYLES[badge.tier]
+                              : 'text-slate-500 border-white/10 bg-black/20'
+                          }`}
+                        >
+                          {earned ? `${badge.tier} · Earned` : badge.tier}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {badge.description[language]}
+                      </p>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </div>
-        ) : (
-          /* Active 3D Viewport Stage */
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={handleBackToGames}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#081229] hover:bg-[#0e1e42] text-white border border-cyan-400/35 text-xs sm:text-sm font-extrabold transition-all cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4 text-cyan-300" />
-                <span>{ARCADE_UI.backToGames[language]}</span>
-              </button>
-
-              {activeMeta && (
-                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#081229] border border-cyan-400/25 text-xs font-bold text-cyan-200">
-                  <Gamepad2 className="w-4 h-4 text-cyan-400" />
-                  <span>{activeMeta.controlsHint[language]}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-2xl overflow-hidden border border-cyan-400/35 shadow-[0_24px_70px_rgba(0,0,0,0.7)] bg-[#040919]">
-              {activeGameId === 'mask-off' && (
-                <MaskOffGame
-                  language={language}
-                  onAwardCoins={handleAwardCoins}
-                  onStageProgress={(diff, sc) => handleStageProgress('mask-off', diff, sc)}
-                />
-              )}
-              {activeGameId === 'link-pop' && (
-                <LinkPopGame
-                  language={language}
-                  onAwardCoins={handleAwardCoins}
-                  onStageProgress={(diff, sc) => handleStageProgress('link-pop', diff, sc)}
-                />
-              )}
-              {activeGameId === 'money-shield' && (
-                <MoneyShieldGame
-                  language={language}
-                  onAwardCoins={handleAwardCoins}
-                  onStageProgress={(diff, sc) => handleStageProgress('money-shield', diff, sc)}
-                />
-              )}
-              {activeGameId === 'notification-ninja' && (
-                <NotificationNinjaGame
-                  language={language}
-                  onAwardCoins={handleAwardCoins}
-                  onStageProgress={(diff, sc) => handleStageProgress('notification-ninja', diff, sc)}
-                />
-              )}
-              {activeGameId === 'qr-guardian' && (
-                <QrGuardianGame
-                  language={language}
-                  onAwardCoins={handleAwardCoins}
-                  onStageProgress={(diff, sc) => handleStageProgress('qr-guardian', diff, sc)}
-                />
-              )}
-            </div>
-          </div>
+          </section>
         )}
       </div>
+
+      {/* How to Play Video Modal */}
+      {videoGameId && (
+        <HowToPlayVideoModal
+          gameId={videoGameId}
+          onClose={() => setVideoGameId(null)}
+          onPlayNow={(gId) => {
+            const highestUnlocked = saveState.games[gId]?.highestUnlockedLevel ?? 1;
+            const chosen =
+              selectedLevels[gId] && (selectedLevels[gId] as number) <= highestUnlocked
+                ? (selectedLevels[gId] as number)
+                : highestUnlocked;
+            setVideoGameId(null);
+            handleLaunchGame(gId, chosen);
+          }}
+        />
+      )}
     </div>
   );
 };
