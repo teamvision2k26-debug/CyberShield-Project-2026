@@ -202,6 +202,9 @@ export async function streamAssistantChat(
       }
 
       if (!doneFired && !signal.aborted) {
+        if (!receivedAnyToken) {
+          throw new Error('No response received from AI Assistant. Please try again.');
+        }
         callbacks.onDone({});
       }
       return;

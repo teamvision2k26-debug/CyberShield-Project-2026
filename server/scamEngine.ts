@@ -1266,9 +1266,13 @@ function evaluateRuleSignals(
   else if (signals.some((s) => s.category === 'whatsapp_scam')) primaryCategoryKey = 'scamWhatsApp';
   else if (signals.some((s) => s.category === 'youtube_scam')) primaryCategoryKey = 'scamYouTube';
   else if (signals.some((s) => s.category === 'snapchat_scam')) primaryCategoryKey = 'scamSnapchat';
-  else if (signals.some((s) => s.category === 'job_scam' || s.category === 'advance_fee_lure')) {
-    const advSig = signals.find((s) => s.category === 'job_scam' || s.category === 'advance_fee_lure');
-    primaryCategoryKey = advSig?.subCategoryKey || 'scamJobLottery';
+  else if (signals.some((s) => s.category === 'job_scam')) {
+    const jobSig = signals.find((s) => s.category === 'job_scam');
+    primaryCategoryKey = jobSig?.subCategoryKey || 'scamJobLottery';
+  }
+  else if (signals.some((s) => s.category === 'advance_fee_lure')) {
+    const advSig = signals.find((s) => s.category === 'advance_fee_lure');
+    primaryCategoryKey = advSig?.subCategoryKey || 'scamLottery';
   }
   else if (signals.some((s) => s.category === 'kyc_suspension' || s.category === 'fake_support_impersonation')) {
     const impSig = signals.find((s) => s.category === 'kyc_suspension' || s.category === 'fake_support_impersonation');

@@ -291,8 +291,10 @@ export function createAssistantRouter(getGenAIClient: () => GoogleGenAI | null):
     res.flushHeaders?.();
 
     let clientDisconnected = false;
-    req.on('close', () => {
-      clientDisconnected = true;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientDisconnected = true;
+      }
     });
 
     const writeEvent = (payload: Record<string, any>) => {
@@ -410,9 +412,9 @@ CORE CAPABILITIES:
         config.tools = [{ googleSearch: {} }];
       }
 
-      const runStreamWithModel = async (modelName: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite') => {
+      const runStreamWithModel = async (modelName: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite') => {
         const modelConfig =
-          modelName === 'gemini-3.1-flash-lite'
+          modelName === 'gemini-3.5-flash-lite'
             ? {
                 systemInstruction,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -444,9 +446,9 @@ CORE CAPABILITIES:
       };
 
       let result: { fullText: string; groundingMetadata: any } | null = null;
-      const candidateModels: Array<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'> = [
+      const candidateModels: Array<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'> = [
         'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite',
+        'gemini-3.5-flash-lite',
       ];
       let lastErr: any = null;
 
@@ -502,7 +504,7 @@ CORE CAPABILITIES:
       let followUps: string[] = [];
       try {
         const fupRes = await ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
           contents: `Based on this Q&A, suggest 3 short natural follow-up prompts (under 9 words each) in language "${detectedUserLang.code}".\nUser: ${cleanMessage.slice(0, 300)}\nAssistant: ${replyPreview}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },

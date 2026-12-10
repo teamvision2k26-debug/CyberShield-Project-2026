@@ -2264,9 +2264,12 @@ function evaluateRuleSignals(text, sender, urlSummary, benign, lang, scamCategor
   else if (signals.some((s) => s.category === "whatsapp_scam")) primaryCategoryKey = "scamWhatsApp";
   else if (signals.some((s) => s.category === "youtube_scam")) primaryCategoryKey = "scamYouTube";
   else if (signals.some((s) => s.category === "snapchat_scam")) primaryCategoryKey = "scamSnapchat";
-  else if (signals.some((s) => s.category === "job_scam" || s.category === "advance_fee_lure")) {
-    const advSig = signals.find((s) => s.category === "job_scam" || s.category === "advance_fee_lure");
-    primaryCategoryKey = advSig?.subCategoryKey || "scamJobLottery";
+  else if (signals.some((s) => s.category === "job_scam")) {
+    const jobSig = signals.find((s) => s.category === "job_scam");
+    primaryCategoryKey = jobSig?.subCategoryKey || "scamJobLottery";
+  } else if (signals.some((s) => s.category === "advance_fee_lure")) {
+    const advSig = signals.find((s) => s.category === "advance_fee_lure");
+    primaryCategoryKey = advSig?.subCategoryKey || "scamLottery";
   } else if (signals.some((s) => s.category === "kyc_suspension" || s.category === "fake_support_impersonation")) {
     const impSig = signals.find((s) => s.category === "kyc_suspension" || s.category === "fake_support_impersonation");
     primaryCategoryKey = impSig?.subCategoryKey || "scamKyc";
@@ -6519,8 +6522,10 @@ ${txt}`);
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
     let clientDisconnected = false;
-    req.on("close", () => {
-      clientDisconnected = true;
+    res.on("close", () => {
+      if (!res.writableFinished) {
+        clientDisconnected = true;
+      }
     });
     const writeEvent = (payload) => {
       if (clientDisconnected || res.writableEnded) return;
@@ -6596,7 +6601,7 @@ ${att.textContent.slice(0, 32e3)}
         config.tools = [{ googleSearch: {} }];
       }
       const runStreamWithModel = async (modelName) => {
-        const modelConfig = modelName === "gemini-3.1-flash-lite" ? {
+        const modelConfig = modelName === "gemini-3.5-flash-lite" ? {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           ...enableWebSearch ? { tools: [{ googleSearch: {} }] } : {}
@@ -6624,7 +6629,7 @@ ${att.textContent.slice(0, 32e3)}
       let result = null;
       const candidateModels = [
         "gemini-4-hydrogen",
-        "gemini-3.1-flash-lite"
+        "gemini-3.5-flash-lite"
       ];
       let lastErr = null;
       for (const m of candidateModels) {
@@ -6667,7 +6672,7 @@ ${att.textContent.slice(0, 32e3)}
       let followUps = [];
       try {
         const fupRes = await ai.models.generateContent({
-          model: "gemini-3.1-flash-lite",
+          model: "gemini-3.5-flash-lite",
           contents: `Based on this Q&A, suggest 3 short natural follow-up prompts (under 9 words each) in language "${detectedUserLang.code}".
 User: ${cleanMessage.slice(0, 300)}
 Assistant: ${replyPreview}`,
@@ -8062,7 +8067,7 @@ SCORING:
       ]
     } : promptBodyText;
     const invokeModel = async (modelName, maxAttempts) => {
-      const thinkingLevel = modelName === "gemini-3.1-flash-lite" ? ThinkingLevel2.MINIMAL : ThinkingLevel2.LOW;
+      const thinkingLevel = modelName === "gemini-3.5-flash-lite" ? ThinkingLevel2.MINIMAL : ThinkingLevel2.LOW;
       let lastErr = null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (attempt > 0) {
@@ -8098,12 +8103,12 @@ SCORING:
     };
     const nowMs = Date.now();
     const skipHydrogen = nowMs < hydrogenQuotaCooldownUntil;
-    const modelOrder = skipHydrogen ? ["gemini-3.1-flash-lite"] : ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+    const modelOrder = skipHydrogen ? ["gemini-3.5-flash-lite"] : ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
     let response;
     let lastError = null;
     for (const candidateModel of modelOrder) {
       try {
-        response = await invokeModel(candidateModel, candidateModel === "gemini-3.1-flash-lite" ? 2 : 1);
+        response = await invokeModel(candidateModel, candidateModel === "gemini-3.5-flash-lite" ? 2 : 1);
         if (response) break;
       } catch (err) {
         lastError = err;

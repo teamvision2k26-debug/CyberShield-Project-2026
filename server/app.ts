@@ -1622,11 +1622,11 @@ SCORING:
       : promptBodyText;
 
     const invokeModel = async (
-      modelName: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite',
+      modelName: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite',
       maxAttempts: number
     ) => {
       const thinkingLevel =
-        modelName === 'gemini-3.1-flash-lite'
+        modelName === 'gemini-3.5-flash-lite'
           ? ThinkingLevel.MINIMAL
           : ThinkingLevel.LOW;
       let lastErr: any = null;
@@ -1671,16 +1671,16 @@ SCORING:
 
     const nowMs = Date.now();
     const skipHydrogen = nowMs < hydrogenQuotaCooldownUntil;
-    const modelOrder: Array<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'> =
+    const modelOrder: Array<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'> =
       skipHydrogen
-        ? ['gemini-3.1-flash-lite']
-        : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+        ? ['gemini-3.5-flash-lite']
+        : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
     let response;
     let lastError: any = null;
     for (const candidateModel of modelOrder) {
       try {
-        response = await invokeModel(candidateModel, candidateModel === 'gemini-3.1-flash-lite' ? 2 : 1);
+        response = await invokeModel(candidateModel, candidateModel === 'gemini-3.5-flash-lite' ? 2 : 1);
         if (response) break;
       } catch (err: any) {
         lastError = err;

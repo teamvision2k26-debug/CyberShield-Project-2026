@@ -13,6 +13,7 @@ export type CyberGamePageId =
 
 export type CyberLevelNumber = number;
 export type GameDifficulty = 'easy' | 'medium' | 'hard';
+export type GameDifficultyTier = 'easy' | 'medium' | 'hard' | 'Rookie' | 'Intermediate' | 'Advanced' | 'Expert' | string;
 
 export const MAX_SAFE_LEVEL = 100000;
 export const GAMES_PROGRESS_EVENT = 'cybershield:games-progress-updated';

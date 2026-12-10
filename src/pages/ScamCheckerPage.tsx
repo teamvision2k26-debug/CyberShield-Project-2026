@@ -590,21 +590,15 @@ export const ScamCheckerPage: React.FC = () => {
     const targetLang =
       res.detectedLanguage?.code ||
       (selectedInputLang !== 'auto' ? selectedInputLang : language);
-    const verdictLabel =
-      res.localizedLabels?.verdictLabel ||
-      (res.verdict === 'Uncertain' ? 'Uncertain – Needs Verification' : res.verdict);
-    const riskScoreLabel = res.localizedLabels?.riskScore || 'Risk Score';
-    const topSignals =
-      res.warningSigns.length > 0
-        ? res.warningSigns.slice(0, 2).join('. ')
-        : res.safeIndicators.slice(0, 1).join('. ');
-    const topTip = res.safetySuggestions.slice(0, 1).join('. ');
+    const evaluatedTier = getEvaluatedRiskTier(res.riskScore);
+    const whySummary = res.whySuspicious.slice(0, 2).join('. ');
+    const whatToDo = res.safetySuggestions.slice(0, 2).join('. ');
     const script = [
-      `${verdictLabel}.`,
-      `${riskScoreLabel}: ${res.riskScore} / 100.`,
-      res.summary,
-      topSignals,
-      topTip,
+      `Risk Score: ${res.riskScore} out of 100.`,
+      `Result: ${evaluatedTier.label}.`,
+      `Category: ${res.riskScore <= 15 ? 'No specific scam category identified' : res.category}.`,
+      whySummary ? `Why this score: ${whySummary}` : '',
+      whatToDo ? `What to do: ${whatToDo}` : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -1305,6 +1299,20 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
     setError(null);
   };
 
+  const detectedCategoryMatchId = useMemo(() => {
+    if (!result) return null;
+    const catLower = (result.category || '').toLowerCase();
+    if (result.riskScore <= 15) return null;
+    if (catLower.includes('social') || catLower.includes('instagram') || catLower.includes('whatsapp') || catLower.includes('telegram') || catLower.includes('facebook') || catLower.includes('snapchat') || catLower.includes('youtube')) return 'social';
+    if (catLower.includes('payment') || catLower.includes('upi') || catLower.includes('qr') || catLower.includes('money') || catLower.includes('multiplication')) return 'payments';
+    if (catLower.includes('job') || catLower.includes('internship') || catLower.includes('task') || catLower.includes('recruitment')) return 'jobs';
+    if (catLower.includes('bank') || catLower.includes('kyc') || catLower.includes('invest') || catLower.includes('loan') || catLower.includes('coercion') || catLower.includes('account') || catLower.includes('extortion') || catLower.includes('authority')) return 'banking';
+    if (catLower.includes('link') || catLower.includes('phish') || catLower.includes('url') || catLower.includes('courier')) return 'links';
+    if (catLower.includes('call') || catLower.includes('arrest') || catLower.includes('imperson')) return 'calls';
+    if (catLower.includes('game') || catLower.includes('gaming') || catLower.includes('uc') || catLower.includes('diamond')) return 'gaming';
+    return null;
+  }, [result]);
+
   const activeCategoryFocusItem = useMemo(() => {
     return SCAM_CATEGORY_WORKFLOW_ITEMS.find((c) => c.id === scamCategoryFocus) || null;
   }, [scamCategoryFocus]);
@@ -1426,6 +1434,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
               {SCAM_CATEGORY_WORKFLOW_ITEMS.map((cat) => {
                 const Icon = cat.icon;
                 const isSelected = scamCategoryFocus === cat.id;
+                const isDetectedMatch = detectedCategoryMatchId === cat.id;
                 return (
                   <button
                     key={cat.id}
@@ -1433,9 +1442,11 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     onClick={() => handleSelectCategoryFocus(cat.id)}
                     aria-pressed={isSelected}
                     className={`group w-full px-2.5 py-2.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-center justify-between gap-2.5 bg-gradient-to-r ${
-                      isSelected
-                        ? 'from-blue-600/85 via-indigo-600/80 to-cyan-500/80 text-white border-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.35)] translate-x-0.5'
-                        : `${cat.cardGradient} text-slate-200 hover:translate-x-0.5 hover:shadow-[0_4px_16px_rgba(34,211,238,0.16)]`
+                      isDetectedMatch
+                        ? 'from-pink-600/90 via-purple-600/85 to-cyan-600/85 text-white border-pink-300 shadow-[0_0_24px_rgba(236,72,153,0.5)] translate-x-1 ring-2 ring-pink-400/50'
+                        : isSelected
+                          ? 'from-blue-600/85 via-indigo-600/80 to-cyan-500/80 text-white border-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.35)] translate-x-0.5'
+                          : `${cat.cardGradient} text-slate-200 hover:translate-x-0.5 hover:shadow-[0_4px_16px_rgba(34,211,238,0.16)]`
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1447,10 +1458,17 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                         <Icon className="relative z-10 w-4 h-4 text-white drop-shadow" />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-white truncate leading-tight">
-                          {cat.name}
+                        <div className="flex items-center gap-1.5">
+                          <div className="text-xs font-extrabold text-white truncate leading-tight">
+                            {cat.name}
+                          </div>
+                          {isDetectedMatch && (
+                            <span className="px-1.5 py-0.2 rounded bg-pink-500 text-white text-[9px] font-black uppercase tracking-wider animate-pulse shadow">
+                              Detected
+                            </span>
+                          )}
                         </div>
-                        <div className={`text-[11px] truncate leading-tight mt-0.5 ${isSelected ? 'text-cyan-100' : 'text-slate-400'}`}>
+                        <div className={`text-[11px] truncate leading-tight mt-0.5 ${isSelected || isDetectedMatch ? 'text-cyan-100' : 'text-slate-400'}`}>
                           {cat.description}
                         </div>
                       </div>
@@ -1459,7 +1477,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                     {/* Circular Arrow Button */}
                     <span
                       className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                        isSelected
+                        isDetectedMatch || isSelected
                           ? 'bg-cyan-300 text-slate-950 border-white shadow-[0_0_12px_rgba(103,232,249,0.7)]'
                           : 'bg-[#071538] text-cyan-300 border-cyan-400/40 group-hover:bg-cyan-400 group-hover:text-slate-950 group-hover:border-cyan-200'
                       }`}
@@ -1778,150 +1796,163 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
 
 
 
-            {/* ANALYSIS RESULT CARD + RISK METER + SUSPICIOUS ELEMENT HIGHLIGHTING (SHOWS ON SCAN) */}
+            {/* ANALYSIS RESULT CARD - CONCISE & EASY TO UNDERSTAND */}
             {result && (
               <div
                 ref={resultSectionRef}
                 dir={result.detectedLanguage?.rtl ? 'rtl' : 'ltr'}
-                className="relative overflow-hidden rounded-2xl p-5 bg-[#05102E]/92 backdrop-blur-xl border border-cyan-400/35 space-y-5 shadow-2xl animate-fadeIn"
+                className="relative overflow-hidden rounded-2xl p-5 bg-[#05102E]/92 backdrop-blur-xl border border-cyan-400/35 space-y-4 shadow-2xl animate-fadeIn"
               >
                 <div className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/55 to-transparent" />
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center pb-4 border-b border-white/10">
-                  <div className="md:col-span-5">
-                    <ScamRiskMeter
-                      score={result.riskScore}
-                      verdict={result.verdict}
-                      displayLabel={result.localizedLabels?.verdictLabel}
-                    />
-                  </div>
 
-                  <div className="md:col-span-7 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <span className="block text-xs font-bold uppercase tracking-wider text-cyan-300">
-                          {result.toolLabel}
-                        </span>
-                        {result.detectedLanguage && (
-                          <span className="block text-xs font-semibold text-blue-200">
-                            {result.localizedLabels?.detectedLanguage || 'Detected Language'}:{' '}
-                            {result.detectedLanguage.name} · {result.detectedLanguage.nativeName}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {!isSpeaking && !isPaused ? (
-                          <button
-                            type="button"
-                            onClick={() => speakCheckResult(result, true)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
-                          >
-                            <Volume2 className="w-3.5 h-3.5" />
-                            <span>
-                              {result.localizedLabels?.listenToResult || 'Listen to Result'}
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-1 bg-white/5 border border-cyan-400/30 rounded-xl p-1">
-                            {isSpeaking && !isPaused ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  pauseTtsSpeech();
-                                  setIsPaused(true);
-                                  setIsSpeaking(false);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 text-white text-xs font-bold cursor-pointer"
-                              >
-                                <Pause className="w-3 h-3" />
-                                <span>{result.localizedLabels?.pauseListening || 'Pause'}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  resumeTtsSpeech();
-                                  setIsPaused(false);
-                                  setIsSpeaking(true);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold cursor-pointer"
-                              >
-                                <Play className="w-3 h-3" />
-                                <span>{result.localizedLabels?.resumeListening || 'Resume'}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                cancelTtsSpeech();
-                                setIsSpeaking(false);
-                                setIsPaused(false);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-200 text-xs font-bold hover:bg-rose-500/35 cursor-pointer"
-                            >
-                              <Square className="w-3 h-3" />
-                              <span>{result.localizedLabels?.stopListening || 'Stop'}</span>
-                            </button>
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={handleCopyReport}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-cyan-200 border border-white/15 text-xs font-semibold cursor-pointer"
-                        >
-                          {copied ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {copied
-                              ? result.localizedLabels?.copied || 'Copied'
-                              : result.localizedLabels?.copyReport || 'Copy Report'}
-                          </span>
-                        </button>
-                      </div>
+                {/* TOP HEADER: SCORE, RESULT, CATEGORY & AUDIO/COPY ACTIONS */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
+                  <div className="flex items-center gap-4">
+                    <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-600/30 border border-cyan-400/40 flex flex-col items-center justify-center text-center p-1 shadow-inner shrink-0">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Scam Score</span>
+                      <span className="text-base sm:text-lg font-extrabold text-white tabular-nums leading-tight">{result.riskScore}/100</span>
                     </div>
-
-                    {/* Structured Classification Summary: Scam Category · Risk Level · Risk Score */}
-                    {(() => {
-                      const evaluatedTier = getEvaluatedRiskTier(result.riskScore);
-                      return (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <div className="p-2.5 rounded-xl bg-[#040B20]/90 border border-cyan-400/25">
-                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                              Scam Category
-                            </span>
-                            <span className="block text-xs font-extrabold text-cyan-200 mt-0.5 leading-snug">
-                              {result.category}
-                            </span>
-                          </div>
-                          <div className={`p-2.5 rounded-xl border ${evaluatedTier.badgeClass}`}>
-                            <span className="block text-[10px] font-bold uppercase tracking-wider opacity-80">
-                              Risk Level
-                            </span>
-                            <span className="block text-xs font-extrabold mt-0.5">
+                    <div className="space-y-1">
+                      {(() => {
+                        const evaluatedTier = getEvaluatedRiskTier(result.riskScore);
+                        return (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Result:</span>
+                            <span className={`px-2.5 py-0.5 rounded-lg text-xs font-extrabold border ${evaluatedTier.badgeClass}`}>
                               {evaluatedTier.label}
                             </span>
                           </div>
-                          <div className="p-2.5 rounded-xl bg-[#040B20]/90 border border-blue-400/25">
-                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                              {result.localizedLabels?.riskScore || 'Risk Score'}
-                            </span>
-                            <span className="block text-xs font-extrabold text-white tabular-nums mt-0.5">
-                              {result.riskScore} / 100
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })()}
+                        );
+                      })()}
+                      <div>
+                        <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Detected Category:</span>{' '}
+                        <span className="text-xs font-extrabold text-cyan-200">
+                          {result.riskScore <= 15 ? 'No specific scam category identified' : (result.category || 'General Security Check')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!isSpeaking && !isPaused ? (
+                      <button
+                        type="button"
+                        onClick={() => speakCheckResult(result, true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>Listen to Summary</span>
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1 bg-white/5 border border-cyan-400/30 rounded-xl p-1">
+                        {isSpeaking && !isPaused ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pauseTtsSpeech();
+                              setIsPaused(true);
+                              setIsSpeaking(false);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Pause className="w-3 h-3" />
+                            <span>Pause</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resumeTtsSpeech();
+                              setIsPaused(false);
+                              setIsSpeaking(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>Resume</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cancelTtsSpeech();
+                            setIsSpeaking(false);
+                            setIsPaused(false);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-200 text-xs font-bold hover:bg-rose-500/35 cursor-pointer"
+                        >
+                          <Square className="w-3 h-3" />
+                          <span>Stop</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleCopyReport}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-cyan-200 border border-white/15 text-xs font-semibold cursor-pointer"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copied ? 'Copied' : 'Copy Report'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* WHY THIS SCORE? & WHAT SHOULD I DO? */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* WHY THIS SCORE */}
+                  <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-400/25 space-y-2.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-cyan-300" />
+                      <span>Why this score?</span>
+                    </h4>
+                    <ul className="space-y-1.5 text-xs sm:text-[13px] text-slate-200">
+                      {(result.whySuspicious.length > 0 ? result.whySuspicious : [result.summary]).slice(0, 3).map((item, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="text-cyan-300 font-bold shrink-0">•</span>
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* WHAT SHOULD I DO */}
+                  <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/25 space-y-2.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>What should I do?</span>
+                    </h4>
+                    <ul className="space-y-1.5 text-xs sm:text-[13px] text-emerald-100">
+                      {(result.safetySuggestions.length > 0 ? result.safetySuggestions : ['Do not click unverified links.', 'Verify directly through official app or customer care.']).slice(0, 3).map((tip, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                          <span>{tip}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                {/* EXPANDABLE SECTION: VIEW DETAILED ANALYSIS */}
+                <details className="group rounded-xl bg-[#040B22]/80 border border-cyan-400/25 p-3.5 transition-all">
+                  <summary className="text-xs font-bold text-cyan-300 uppercase tracking-wider cursor-pointer flex items-center justify-between select-none">
+                    <span className="flex items-center gap-2">
+                      <ScanSearch className="w-4 h-4 text-cyan-400" />
+                      <span>View Detailed Analysis &amp; Technical Evidence</span>
+                    </span>
+                    <span className="text-xs text-slate-400 group-open:rotate-180 transition-transform">▼</span>
+                  </summary>
+
+                  <div className="pt-4 space-y-4 border-t border-cyan-400/15 mt-3 text-xs sm:text-sm">
+                    {result.detectedLanguage && (
+                      <div className="text-xs font-semibold text-blue-200">
+                        Detected Language: {result.detectedLanguage.name} · {result.detectedLanguage.nativeName}
+                      </div>
+                    )}
 
                     <div className="space-y-1">
-                      <span className="block text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                        AI Explanation
-                      </span>
-                      <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">{result.summary}</p>
+                      <span className="block text-xs font-bold uppercase tracking-wider text-cyan-300">AI Deep Semantic Analysis</span>
+                      <p className="text-slate-200 leading-relaxed">{result.summary}</p>
                     </div>
 
                     {result.details && (
@@ -1933,112 +1964,56 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                         ))}
                       </div>
                     )}
-                  </div>
-                </div>
 
-                {result.scoreBreakdown && (
-                  <ScoreBreakdownPanel breakdown={result.scoreBreakdown} />
-                )}
-
-                {highlightedSourceText && (
-                  <HighlightedThreatText
-                    text={highlightedSourceText}
-                    flaggedTokens={result.flaggedTokens}
-                    verdict={result.verdict}
-                  />
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-400/25 space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-200 flex items-center gap-1.5">
-                      <FileWarning className="w-4 h-4 text-cyan-300" />
-                      <span>
-                        {result.localizedLabels?.whySuspicious || 'Simple Explanation'}
-                      </span>
-                    </h4>
-                    <ul className="space-y-1 text-xs text-slate-200">
-                      {result.whySuspicious.map((item, i) => (
-                        <li key={i} className="flex items-start gap-2">
-                          <span className="text-cyan-300 font-bold">•</span>
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>
-                        {result.localizedLabels?.safetySuggestions || 'Safety Recommendations'}
-                      </span>
-                    </h4>
-                    <ul className="space-y-1 text-xs text-emerald-100">
-                      {result.safetySuggestions.map((tip, i) => (
-                        <li key={i} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                          <span>{tip}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-                    {result.warningSigns.length > 0 ? (
-                      <XCircle className="w-4 h-4" />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    {result.scoreBreakdown && (
+                      <ScoreBreakdownPanel breakdown={result.scoreBreakdown} />
                     )}
-                    <span>
-                      {result.localizedLabels?.warningSigns || 'Detected Suspicious Indicators'}
-                    </span>
-                  </h4>
-                  {result.warningSigns.length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {result.warningSigns.map((w, i) => (
-                        <div
-                          key={i}
-                          className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-400/25 text-xs text-rose-100 flex items-start gap-2"
-                        >
-                          <AlertTriangle className="w-3.5 h-3.5 text-rose-300 shrink-0 mt-0.5" />
-                          <span>{w}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100 flex items-start gap-2">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0 mt-0.5" />
-                      <span>No suspicious scam indicators detected in the analyzed input.</span>
-                    </div>
-                  )}
-                </div>
 
-                {result.safeIndicators.length > 0 && (
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        {result.localizedLabels?.safeIndicatorsObserved ||
-                          'Safe Indicators Observed'}
-                      </span>
-                    </h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {result.safeIndicators.map((s, i) => (
-                        <div
-                          key={i}
-                          className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100 flex items-start gap-2"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0 mt-0.5" />
-                          <span>{s}</span>
+                    {highlightedSourceText && (
+                      <HighlightedThreatText
+                        text={highlightedSourceText}
+                        flaggedTokens={result.flaggedTokens}
+                        verdict={result.verdict}
+                      />
+                    )}
+
+                    {result.warningSigns.length > 0 && (
+                      <div className="space-y-2">
+                        <h5 className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Warning Signs &amp; Indicators</span>
+                        </h5>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {result.warningSigns.map((w, i) => (
+                            <div key={i} className="p-2 rounded-lg bg-rose-500/10 border border-rose-400/25 text-xs text-rose-100 flex items-start gap-1.5">
+                              <AlertTriangle className="w-3 h-3 text-rose-300 shrink-0 mt-0.5" />
+                              <span>{w}</span>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
+                      </div>
+                    )}
+
+                    {result.safeIndicators.length > 0 && (
+                      <div className="space-y-2">
+                        <h5 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Safe Indicators Observed</span>
+                        </h5>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {result.safeIndicators.map((s, i) => (
+                            <div key={i} className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100 flex items-start gap-1.5">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-300 shrink-0 mt-0.5" />
+                              <span>{s}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
+                </details>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-white/10 text-[11px] text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10 text-[11px] text-slate-400">
                   <span>{result.disclaimer}</span>
                   {result.relatedGuideId && (
                     <button
@@ -2047,9 +2022,7 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                       className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 hover:text-cyan-200 hover:underline cursor-pointer shrink-0"
                     >
                       <BookOpen className="w-3.5 h-3.5" />
-                      <span>
-                        {result.localizedLabels?.readSafetyGuide || 'Read Related Safety Guide'}
-                      </span>
+                      <span>Read Related Safety Guide</span>
                     </button>
                   )}
                 </div>

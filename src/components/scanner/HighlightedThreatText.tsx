@@ -6,6 +6,7 @@ interface HighlightedThreatTextProps {
   flaggedTokens: string[];
   verdict: 'Safe Indicators' | 'Suspicious' | 'High Risk' | 'Uncertain';
   headingLabel?: string;
+  warningSigns?: string[];
 }
 
 interface TextSegment {
@@ -30,7 +31,6 @@ function segmentThreatText(text: string, flaggedTokens: string[]): TextSegment[]
     .map((t) => t.trim())
     .filter((t) => t.length >= 2);
 
-  // Also include standard English/regional high-risk keywords if present in text
   const builtInTerms = [
     'OTP',
     'PIN',
@@ -108,7 +108,8 @@ export const HighlightedThreatText: React.FC<HighlightedThreatTextProps> = ({
   text,
   flaggedTokens,
   verdict,
-  headingLabel = 'Suspicious Element Highlighting',
+  headingLabel = 'Suspicious Element Highlighting & Evidence',
+  warningSigns = [],
 }) => {
   const segments = useMemo(
     () => segmentThreatText(text, flaggedTokens),
@@ -131,7 +132,7 @@ export const HighlightedThreatText: React.FC<HighlightedThreatTextProps> = ({
   const isSafe = verdict === 'Safe Indicators' && highlightedMatches.length === 0;
 
   return (
-    <div className="rounded-2xl bg-[#070C1E]/90 border border-indigo-400/25 p-4 sm:p-5 space-y-3">
+    <div className="rounded-2xl bg-[#070C1E]/90 border border-indigo-400/25 p-4 sm:p-5 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {isSafe ? (
@@ -147,7 +148,7 @@ export const HighlightedThreatText: React.FC<HighlightedThreatTextProps> = ({
         <span className="text-[11px] font-medium text-slate-400 tabular-nums">
           {highlightedMatches.length === 0
             ? 'No high-risk keywords highlighted'
-            : `${highlightedMatches.length} highlighted ${
+            : `${highlightedMatches.length} flagged ${
                 highlightedMatches.length === 1 ? 'element' : 'elements'
               }`}
         </span>
@@ -200,8 +201,46 @@ export const HighlightedThreatText: React.FC<HighlightedThreatTextProps> = ({
         })}
       </div>
 
+      {/* Evidence Explanation Breakdown */}
       {highlightedMatches.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-400">
+        <div className="space-y-2 pt-1 border-t border-white/10">
+          <span className="block text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            Evidence Breakdown &amp; Risk Influence
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {highlightedMatches.map((match, i) => {
+              const isUrl = match.kind === 'url';
+              const isCred = match.kind === 'credential';
+              const badgeBg = isCred
+                ? 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+                : isUrl
+                  ? 'bg-violet-500/10 border-violet-400/30 text-cyan-200'
+                  : 'bg-amber-500/10 border-amber-400/30 text-amber-200';
+
+              const explanation = isUrl
+                ? 'External link or URL domain requiring independent verification; elevates phishing risk score.'
+                : isCred
+                  ? 'High-pressure urgency or sensitive data request (OTP/PIN/Password/Account Block); significantly increases risk score.'
+                  : 'Suspicious keyword or phrase associated with impersonation or deceptive lures.';
+
+              return (
+                <div key={i} className={`p-2.5 rounded-xl border text-xs space-y-1 ${badgeBg}`}>
+                  <div className="font-bold font-mono tracking-tight text-white flex items-center justify-between">
+                    <span>"{match.value}"</span>
+                    <span className="text-[10px] uppercase tracking-wider font-semibold opacity-80">
+                      {isCred ? 'Urgent / Threat' : isUrl ? 'URL Link' : 'Suspicious Cue'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] opacity-90 leading-snug">{explanation}</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {highlightedMatches.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-400 pt-1">
           <span className="inline-flex items-center gap-1 text-rose-300 font-medium">
             <AlertTriangle className="w-3 h-3" />
             <span>Red highlight: urgent/credential trigger</span>
