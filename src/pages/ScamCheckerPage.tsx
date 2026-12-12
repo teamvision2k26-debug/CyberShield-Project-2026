@@ -1933,6 +1933,15 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
                   </div>
                 </div>
 
+                {/* PROMINENT SUBMITTED MESSAGE & THREAT HIGHLIGHTING */}
+                {highlightedSourceText && (
+                  <HighlightedThreatText
+                    text={highlightedSourceText}
+                    flaggedTokens={result.flaggedTokens}
+                    verdict={result.verdict}
+                  />
+                )}
+
                 {/* EXPANDABLE SECTION: VIEW DETAILED ANALYSIS */}
                 <details className="group rounded-xl bg-[#040B22]/80 border border-cyan-400/25 p-3.5 transition-all">
                   <summary className="text-xs font-bold text-cyan-300 uppercase tracking-wider cursor-pointer flex items-center justify-between select-none">
@@ -1967,14 +1976,6 @@ ${result.localizedLabels?.safetySuggestions || 'Safety Suggestions'}: ${result.s
 
                     {result.scoreBreakdown && (
                       <ScoreBreakdownPanel breakdown={result.scoreBreakdown} />
-                    )}
-
-                    {highlightedSourceText && (
-                      <HighlightedThreatText
-                        text={highlightedSourceText}
-                        flaggedTokens={result.flaggedTokens}
-                        verdict={result.verdict}
-                      />
                     )}
 
                     {result.warningSigns.length > 0 && (
