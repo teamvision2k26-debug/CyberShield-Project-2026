@@ -37,12 +37,21 @@ app.use((req: Request, res: Response, next) => {
 app.use(express.json({ limit: '14mb' }));
 
 // API root descriptor
+const getApiKey = () => {
+  return (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    process.env.VITE_GEMINI_API_KEY
+  );
+};
+
 app.get('/api', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'CyberShield API Engine',
     version: '1.0.0',
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(getApiKey()),
     endpoints: [
       '/api/health',
       '/api/scan',
@@ -67,7 +76,7 @@ app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(getApiKey()),
     service: 'CyberShield API Engine',
   });
 });
@@ -104,7 +113,7 @@ let cachedTtsGenAiKey: string | undefined;
 let hydrogenQuotaCooldownUntil = 0;
 
 const getGenAIClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getApiKey();
   if (!apiKey) {
     return null;
   }
@@ -126,7 +135,7 @@ app.use('/api/assistant', createAssistantRouter(getGenAIClient));
 
 // Dedicated v1beta client for Gemini Speech Generation (speechMetadata/speechConfig require v1beta)
 const getTtsGenAIClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getApiKey();
   if (!apiKey) {
     return null;
   }

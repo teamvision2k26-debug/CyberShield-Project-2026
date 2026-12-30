@@ -6787,12 +6787,15 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: "14mb" }));
+var getApiKey = () => {
+  return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.API_KEY || process.env.VITE_GEMINI_API_KEY;
+};
 app.get("/api", (_req, res) => {
   res.json({
     status: "ok",
     service: "CyberShield API Engine",
     version: "1.0.0",
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(getApiKey()),
     endpoints: [
       "/api/health",
       "/api/scan",
@@ -6815,7 +6818,7 @@ app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(getApiKey()),
     service: "CyberShield API Engine"
   });
 });
@@ -6842,7 +6845,7 @@ var cachedTtsGenAiClient = null;
 var cachedTtsGenAiKey;
 var hydrogenQuotaCooldownUntil = 0;
 var getGenAIClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getApiKey();
   if (!apiKey) {
     return null;
   }
@@ -6861,7 +6864,7 @@ var getGenAIClient = () => {
 };
 app.use("/api/assistant", createAssistantRouter(getGenAIClient));
 var getTtsGenAIClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getApiKey();
   if (!apiKey) {
     return null;
   }
